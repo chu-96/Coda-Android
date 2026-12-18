@@ -91,7 +91,12 @@ object Http {
 }
 
 /** Stream a (possibly large) audio file to disk without holding it in RAM. */
-fun Http.downloadTo(url: String, dest: java.io.File, timeoutMs: Int = 60000): Long {
+fun Http.downloadTo(
+    url: String,
+    dest: java.io.File,
+    timeoutMs: Int = 60000,
+    headers: Map<String, String> = emptyMap(),
+): Long {
     var current = url
     repeat(6) {
         val conn = URL(current).openConnection() as HttpURLConnection
@@ -99,6 +104,7 @@ fun Http.downloadTo(url: String, dest: java.io.File, timeoutMs: Int = 60000): Lo
         conn.connectTimeout = timeoutMs
         conn.readTimeout = timeoutMs
         conn.setRequestProperty("User-Agent", UA)
+        for ((k, v) in headers) conn.setRequestProperty(k, v)
         val status = conn.responseCode
         if (status in 301..308 && status != 304) {
             val loc = conn.getHeaderField("Location")

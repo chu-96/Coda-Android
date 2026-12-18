@@ -332,13 +332,34 @@ class LxEngine(private val appContext: Context) {
         }
     }
 
-    suspend fun musicUrl(song: Song, quality: String): String {
+    data class Link(val url: String, val headers: Map<String, String> = emptyMap())
+
+    suspend fun musicUrl(song: Song, quality: String): Link {
         val q = pickQuality(song.source, quality)
         val raw = call(song.source, "musicUrl", q, song)
-        val url = runCatching { JSONObject(raw).optString("value") }.getOrNull()
-            ?: raw.trim().trim('"')
+        // Scripts return either a plain URL string (wrapped as {value})
+        // or an object like {url, headers} / {value:{url,headers}}.
+        var url = ""
+        var headers: Map<String, String> = emptyMap()
+        val obj = runCatching { JSONObject(raw) }.getOrNull()
+        if (obj != null) {
+            val valueObj = obj.optJSONObject("value")
+            url = when {
+                obj.optString("url").startsWith("http") -> obj.optString("url")
+                valueObj != null -> valueObj.optString("url")
+                else -> obj.optString("value")
+            }
+            val h = obj.optJSONObject("headers") ?: valueObj?.optJSONObject("headers")
+            if (h != null) {
+                headers = h.keys().asSequence()
+                    .associateWith { k -> h.optString(k) }
+                    .filterValues { it.isNotEmpty() }
+            }
+        } else {
+            url = raw.trim().trim('"')
+        }
         if (!url.startsWith("http")) throw Exception("音源未返回可播放链接")
-        return url
+        return Link(url, headers)
     }
 
     suspend fun lyric(song: Song): String? {

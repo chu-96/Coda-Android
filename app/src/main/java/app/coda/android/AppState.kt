@@ -398,7 +398,7 @@ class AppState(private val context: Context, parentScope: CoroutineScope) {
                 throw e
             } catch (e: Throwable) {
                 CrashLog.record(context, "resolve", e, fatal = false)
-                toast(e.message ?: "取链失败")
+                toast((e.message ?: "取链失败").lineSequence().first().take(40))
                 isPlaying = false
             } finally {
                 busy = false
@@ -413,25 +413,126 @@ class AppState(private val context: Context, parentScope: CoroutineScope) {
     fun isDownloaded(song: Song): Boolean =
         downloadFile(song).let { it.exists() && it.length() > 0 }
 
+    /**
+     * Resolve a playable URL with layered fallbacks:
+     * local file -> LX source for the song's own platform -> cross-platform
+     * match (NetEase, then QQ/Kuwo/Kugou) resolved via LX -> NetEase outer
+     * link. Aggregate sources fail with a wall of per-source errors; the
+     * user only ever sees one short line, details go to the crash log.
+     */
     private suspend fun resolveUrl(song: Song): String {
         downloadFile(song).let { if (it.exists() && it.length() > 0) return it.absolutePath }
-        var lxError: String? = null
-        if (lxReady && lx.supports(song.source, "musicUrl")) {
-            try {
-                return lx.musicUrl(song, quality)
+        val failures = mutableListOf<String>()
+
+        suspend fun tryLx(target: Song): String? {
+            if (!lxReady || !lx.supports(target.source, "musicUrl")) return null
+            return try {
+                val link = lx.musicUrl(target, quality)
+                PlaybackService.registerHeaders(link.url, link.headers)
+                link.url
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                lxError = e.message
+                failures.add("${target.source}: ${e.message?.lineSequence()?.firstOrNull()}")
+                null
             }
         }
-        MusicApi.builtinUrl(song)?.let { return it }
-        throw Exception(
-            when {
-                lxError != null -> "音源取链失败：$lxError"
-                !lxReady -> "这个平台需要先导入 LX 音源（音源页可一键导入 Dialen）"
-                else -> "当前音源不支持这个平台，换个音源试试"
+
+        tryLx(song)?.let { return it }
+
+        // Cross-platform: find the same recording elsewhere and resolve
+        // that. NetEase first (outer-link fallback exists), then QQ/Kuwo/Kugou.
+        var matchedWy: Song? = null
+        if (lxReady) {
+            for (platform in listOf("wy", "tx", "kw", "kg")) {
+                if (platform == song.source) continue
+                val match = withContext(Dispatchers.IO) {
+                    runCatching { matchOnPlatform(song, platform) }.getOrNull()
+                } ?: continue
+                if (platform == "wy") matchedWy = match
+                tryLx(match)?.let { return it }
             }
+        }
+
+        // Last resort: NetEase outer link (original or matched recording).
+        MusicApi.builtinUrl(song)?.let { return it }
+        matchedWy?.let { MusicApi.builtinUrl(it)?.let { url -> return url } }
+
+        if (failures.isNotEmpty()) {
+            CrashLog.record(
+                context, "resolve-fail",
+                Exception(failures.joinToString(" | ").take(500)), fatal = false,
+            )
+        }
+        throw Exception(
+            if (!lxReady) "先在音源页导入音源再播放"
+            else "这首歌暂时播不了，换一首或换个音源试试"
         )
     }
+
+    /** Fuzzy same-recording search on another platform. Blocking; call on IO. */
+    private fun matchOnPlatform(song: Song, platform: String): Song? {
+        val cleanTitle = cleanForMatch(song.name)
+        if (cleanTitle.isEmpty()) return null
+        val firstSinger = song.singer.split('、', '/', '&', ',', '，')
+            .firstOrNull()?.trim().orEmpty()
+        val queries = listOf(
+            listOf(cleanTitle, firstSinger).filter { it.isNotEmpty() }.joinToString(" "),
+            cleanTitle,
+        ).distinct()
+        var best: Song? = null
+        var bestScore = 0
+        for (q in queries) {
+            val candidates = runCatching { MusicApi.search(platform, q, 1) }
+                .getOrDefault(emptyList())
+            for (c in candidates) {
+                val score = matchScore(song, c)
+                if (score > bestScore) { bestScore = score; best = c }
+            }
+            if (bestScore >= 80) break
+        }
+        return if (bestScore >= 55) best else null
+    }
+
+    private fun matchScore(orig: Song, cand: Song): Int {
+        val a = cleanForMatch(orig.name)
+        val b = cleanForMatch(cand.name)
+        if (a.isEmpty() || b.isEmpty()) return 0
+        var score = when {
+            a == b -> 50
+            a.contains(b) || b.contains(a) -> 32
+            else -> return 0
+        }
+        val singersA = orig.singer.split('、', '/', '&', ',', '，')
+            .map { cleanForMatch(it) }.filter { it.isNotEmpty() }
+        val singersB = cand.singer.split('、', '/', '&', ',', '，')
+            .map { cleanForMatch(it) }.filter { it.isNotEmpty() }
+        score += when {
+            singersA.any { it in singersB } -> 30
+            singersA.any { x -> singersB.any { y -> x.contains(y) || y.contains(x) } } -> 16
+            singersA.isEmpty() || singersB.isEmpty() -> 8
+            else -> 0
+        }
+        score += when {
+            orig.durationSec <= 0 || cand.durationSec <= 0 -> 8
+            else -> when (kotlin.math.abs(orig.durationSec - cand.durationSec)) {
+                in 0..3 -> 20
+                in 4..8 -> 12
+                in 9..15 -> 5
+                else -> 0
+            }
+        }
+        return score
+    }
+
+    /** Strip version tags / feat. / punctuation so titles compare cleanly. */
+    private fun cleanForMatch(raw: String): String = raw
+        .replace(Regex("""[（(【\[][^）)】\]]*[）)】\]]"""), " ")
+        .replace(Regex("""(?i)\bfeat\.?\b.*$"""), " ")
+        .replace(Regex("""(?i)\b(live|remix|伴奏|纯音乐|dj版|sped up|slowed)\b"""), " ")
+        .lowercase()
+        .replace(Regex("""[\s\-_·・:：'’"“”.,，。!！?？~～|/\\]+"""), "")
+        .trim()
 
     private fun onTrackEnded() {
         when {
@@ -779,7 +880,7 @@ class AppState(private val context: Context, parentScope: CoroutineScope) {
                 withContext(Dispatchers.IO) {
                     // stream to disk: whole-file-in-RAM OOM-crashed on FLAC
                     val tmp = java.io.File(downloadFile(song).path + ".part")
-                    val n = Http.downloadTo(url, tmp)
+                    val n = Http.downloadTo(url, tmp, headers = PlaybackService.headersFor(url))
                     if (n < 1024) { tmp.delete(); throw Exception("下载内容异常") }
                     tmp.renameTo(downloadFile(song))
                 }
@@ -787,7 +888,7 @@ class AppState(private val context: Context, parentScope: CoroutineScope) {
                 store.saveDownloads(downloads)
                 toast("已下载「${song.name}」")
             } catch (e: Exception) {
-                toast("下载失败：${e.message}")
+                toast("下载失败，换个音源试试")
             } finally { downloading.remove(song.key) }
         }
     }

@@ -14,7 +14,9 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -47,8 +49,21 @@ class PlaybackService : MediaSessionService() {
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(30_000, 90_000, 2_500, 5_000)
             .build()
+        // Many CDNs (Bilibili above all) 403 without a Referer. Inject
+        // per-host Referer/UA at request time; headers a source script
+        // explicitly supplied for this URL win over our defaults.
+        val resolvingFactory = ResolvingDataSource.Factory(httpFactory) { spec: DataSpec ->
+            val extra = headersFor(spec.uri.toString())
+            if (extra.isEmpty()) spec
+            else {
+                val merged = LinkedHashMap<String, String>()
+                merged.putAll(extra)
+                merged.putAll(spec.httpRequestHeaders)
+                spec.buildUpon().setHttpRequestHeaders(merged).build()
+            }
+        }
         val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(resolvingFactory))
             .setLoadControl(loadControl)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setAudioAttributes(
@@ -157,6 +172,49 @@ class PlaybackService : MediaSessionService() {
         @Volatile var instance: PlaybackService? = null
         @Volatile var playerInstance: ExoPlayer? = null
         @Volatile var onServiceReady: ((ExoPlayer) -> Unit)? = null
+
+        /** Headers a source script returned alongside a play URL. */
+        private val scriptHeaders =
+            java.util.concurrent.ConcurrentHashMap<String, Map<String, String>>()
+
+        fun registerHeaders(url: String, headers: Map<String, String>) {
+            if (headers.isNotEmpty()) scriptHeaders[url] = headers
+        }
+
+        /** Default request headers for known audio CDNs (anti-403). */
+        fun headersFor(url: String): Map<String, String> {
+            val host = runCatching { android.net.Uri.parse(url).host ?: "" }
+                .getOrDefault("").lowercase()
+            val defaults: Map<String, String> = when {
+                host.contains("bilivideo") || host.contains("bilibili") ||
+                    host.contains("hdslb") || host.startsWith("upos-") -> mapOf(
+                    "Referer" to "https://www.bilibili.com/",
+                    "User-Agent" to Http.UA,
+                )
+                host.contains("music.126") || host.contains("163.com") -> mapOf(
+                    "Referer" to "https://music.163.com/",
+                )
+                host.contains("qq.com") || host.contains("gtimg") -> mapOf(
+                    "Referer" to "https://y.qq.com/",
+                )
+                host.contains("kugou") -> mapOf(
+                    "Referer" to "https://www.kugou.com/",
+                )
+                host.contains("kuwo") -> mapOf(
+                    "Referer" to "https://www.kuwo.cn/",
+                )
+                host.contains("migu") -> mapOf(
+                    "Referer" to "https://music.migu.cn/",
+                )
+                else -> emptyMap()
+            }
+            val fromScript = scriptHeaders[url] ?: emptyMap()
+            if (fromScript.isEmpty()) return defaults
+            val merged = LinkedHashMap<String, String>()
+            merged.putAll(defaults)
+            merged.putAll(fromScript)
+            return merged
+        }
     }
 }
 
