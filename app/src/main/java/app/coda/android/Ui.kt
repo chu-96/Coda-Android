@@ -307,7 +307,7 @@ fun SourcesScreen(state: AppState, onPickFile: () -> Unit) {
                     for (q in listOf("128k", "320k", "flac", "flac24bit")) {
                         FilterChip(
                             selected = state.quality == q,
-                            onClick = { state.setQuality(q) },
+                            onClick = { state.updateQuality(q) },
                             label = { Text(q) },
                         )
                     }

@@ -354,7 +354,7 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
         }
     }
 
-    fun setQuality(q: String) {
+    fun updateQuality(q: String) {
         quality = q; store.quality = q
     }
 }
