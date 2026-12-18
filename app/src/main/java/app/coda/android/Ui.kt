@@ -82,12 +82,13 @@ fun fmtCount(n: Long): String = when {
 @Composable
 fun PlayingBars(modifier: Modifier = Modifier, color: Color = Color.White) {
     val transition = rememberInfiniteTransition(label = "bars")
-    val t by transition.animateFloat(
+    val tState = transition.animateFloat(
         0f, 1f,
         infiniteRepeatable(tween(700, easing = LinearEasing), RepeatMode.Reverse),
         label = "barsT",
     )
     Canvas(modifier.size(width = 16.dp, height = 14.dp)) {
+        val t = tState.value
         val heights = listOf(0.45f + 0.5f * t, 0.95f - 0.55f * t, 0.6f + 0.35f * (1f - t))
         heights.forEachIndexed { i, hf ->
             val bw = size.width * 0.2f
@@ -330,7 +331,7 @@ fun CoverFlow(items: List<CollectionInfo>, state: AppState, onItemClick: ((Colle
         modifier = Modifier.fillMaxWidth().height(252.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        itemsIndexed(items, key = { _, it -> it.key }) { index, info ->
+        itemsIndexed(items, key = { i, it -> "cf$i" + it.key }) { index, info ->
             val layout = listState.layoutInfo
             val itemInfo = layout.visibleItemsInfo.firstOrNull { it.index == index }
             val viewportCenter = (layout.viewportStartOffset + layout.viewportEndOffset) / 2f
@@ -387,7 +388,10 @@ fun ScreenHeader(title: String, subtitle: String = "") {
 
 @Composable
 fun ExploreScreen(state: AppState) {
-    LaunchedEffect(Unit) { if (state.recommended.isEmpty()) state.loadExplore() }
+    LaunchedEffect(Unit) {
+        if (state.recommended.isEmpty()) state.loadExplore()
+        state.loadToplists()
+    }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = BottomPad) {
         item { ScreenHeader("推荐", "好的音乐，没有围墙") }
         if (state.exploreLoading && state.recommended.isEmpty()) {
@@ -408,7 +412,7 @@ fun ExploreScreen(state: AppState) {
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    items(state.newSongs.take(12), key = { it.key }) { song ->
+                    itemsIndexed(state.newSongs.take(12), key = { i, it -> "ns$i" + it.key }) { _, song ->
                         val interaction = remember { MutableInteractionSource() }
                         Column(
                             Modifier.width(128.dp)
@@ -429,6 +433,57 @@ fun ExploreScreen(state: AppState) {
                 }
             }
         }
+        item {
+            SectionHeader("排行榜") {
+                Text("全部榜单 ›", color = TextSecondary, fontSize = 14.sp,
+                    modifier = Modifier.clickable { state.showToplists = true }
+                        .padding(horizontal = 8.dp, vertical = 4.dp))
+            }
+        }
+        item {
+            if (state.toplists.isEmpty()) {
+                Box(Modifier.fillMaxWidth().padding(28.dp),
+                    contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Color.White)
+                }
+            } else {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    itemsIndexed(state.toplists.take(10),
+                        key = { i, it -> "top$i" + it.key }) { _, chart ->
+                        val interaction = remember { MutableInteractionSource() }
+                        Column(
+                            Modifier.width(128.dp)
+                                .clickable(interaction, indication = null) {
+                                    state.openCollection(chart)
+                                }
+                        ) {
+                            Box {
+                                Cover(chart.cover, 128.dp, 16.dp)
+                                Box(
+                                    Modifier.align(Alignment.BottomStart).padding(8.dp)
+                                        .glass(corner = 50.dp, alpha = 0.22f, elevation = 2.dp)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(chart.name, fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold, color = Color.White,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            Spacer(Modifier.height(7.dp))
+                            Text(chart.name, fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium, color = TextPrimary,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(chart.subtitle.ifEmpty { "官方榜单" },
+                                style = CodaType.Caption, color = TextSecondary,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
         item { SectionHeader("探索歌单") }
         item {
             Row(
@@ -443,7 +498,7 @@ fun ExploreScreen(state: AppState) {
             Spacer(Modifier.height(16.dp))
         }
         val rows = state.categoryPlaylists.chunked(2)
-        items(rows, key = { it.first().key }) { row ->
+        itemsIndexed(rows, key = { i, it -> "row$i" + it.first().key }) { _, row ->
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -537,7 +592,7 @@ fun SearchScreen(state: AppState) {
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
-                    items(agg.artists, key = { it.key }) { artist ->
+                    itemsIndexed(agg.artists, key = { i, it -> "ar$i" + it.key }) { _, artist ->
                         val interaction = remember { MutableInteractionSource() }
                         Column(
                             Modifier.width(92.dp)
@@ -562,7 +617,7 @@ fun SearchScreen(state: AppState) {
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    items(agg.albums, key = { it.key }) { album ->
+                    itemsIndexed(agg.albums, key = { i, it -> "al$i" + it.key }) { _, album ->
                         CollectionCard(album, 132.dp) { state.openCollection(album) }
                     }
                 }
@@ -575,7 +630,7 @@ fun SearchScreen(state: AppState) {
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    items(agg.playlists, key = { it.key }) { pl ->
+                    itemsIndexed(agg.playlists, key = { i, it -> "pl$i" + it.key }) { _, pl ->
                         CollectionCard(pl, 132.dp) { state.openCollection(pl) }
                     }
                 }
@@ -583,7 +638,7 @@ fun SearchScreen(state: AppState) {
         }
         if (state.results.isNotEmpty()) {
             item { SectionHeader("歌曲") }
-            itemsIndexed(state.results, key = { _, s -> s.key }) { index, song ->
+            itemsIndexed(state.results, key = { i, s -> "sr$i" + s.key }) { index, song ->
                 SongRow(song, state, state.current?.key == song.key) {
                     state.playFromList(state.results.toList(), index)
                 }
@@ -608,7 +663,7 @@ fun SearchScreen(state: AppState) {
                     }
                     if (idx >= 0) state.playFromList(state.recent.toList(), idx)
                 } }
-            itemsIndexed(state.recent.take(20), key = { _, s -> "r" + s.key }) { index, song ->
+            itemsIndexed(state.recent.take(20), key = { i, s -> "r$i" + s.key }) { index, song ->
                 SongRow(song, state, state.current?.key == song.key) {
                     state.playFromList(state.recent.toList(), index)
                 }
@@ -662,7 +717,7 @@ fun LibraryScreen(state: AppState) {
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    items(state.localPlaylists, key = { it.id }) { pl ->
+                    itemsIndexed(state.localPlaylists, key = { i, it -> "lp$i" + it.id }) { _, pl ->
                         CollectionCard(
                             CollectionInfo(pl.id, "local", pl.name, pl.cover,
                                 "${pl.songs.size} 首", trackCount = pl.songs.size),
@@ -682,7 +737,7 @@ fun LibraryScreen(state: AppState) {
                     contentPadding = PaddingValues(horizontal = 20.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    items(state.savedCollections, key = { it.key }) { info ->
+                    itemsIndexed(state.savedCollections, key = { i, it -> "sc$i" + it.key }) { _, info ->
                         CollectionCard(info, 132.dp) { state.openCollection(info) }
                     }
                 }
@@ -690,7 +745,7 @@ fun LibraryScreen(state: AppState) {
         }
         item { SectionHeader("喜欢的音乐") }
         if (state.favorites.isEmpty()) item { EmptyHint("点歌曲右边的 ♡ 收藏") }
-        itemsIndexed(state.favorites, key = { _, s -> "f" + s.key }) { index, song ->
+        itemsIndexed(state.favorites, key = { i, s -> "f$i" + s.key }) { index, song ->
             SongRow(song, state, state.current?.key == song.key) {
                 state.playFromList(state.favorites.toList(), index)
             }
@@ -705,7 +760,7 @@ fun LibraryScreen(state: AppState) {
             }
         }
         if (state.recent.isEmpty()) item { EmptyHint("听过的歌会出现在这里") }
-        itemsIndexed(state.recent, key = { _, s -> "r" + s.key }) { index, song ->
+        itemsIndexed(state.recent, key = { i, s -> "r$i" + s.key }) { index, song ->
             SongRow(song, state, state.current?.key == song.key) {
                 state.playFromList(state.recent.toList(), index)
             }
@@ -815,7 +870,7 @@ fun SourcesScreen(state: AppState, onPickFile: () -> Unit) {
             }
         }
         item { SectionHeader("已导入 (${state.scripts.size})") }
-        items(state.scripts, key = { it.id }) { info ->
+        itemsIndexed(state.scripts, key = { i, it -> "js$i" + it.id }) { _, info ->
             val active = info.id == state.activeScriptId && state.lxReady
             Column(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)

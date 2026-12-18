@@ -27,7 +27,6 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -49,31 +48,48 @@ import androidx.compose.ui.unit.sp
 import androidx.palette.graphics.Palette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
+import android.util.LruCache
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
 // ---------- palette / cover ----------
+// Bounded cache (~16MB): the old unbounded map + full-size decode OOM-crashed
+// the app mid-song after browsing covers.
+private val coverCache = object : LruCache<String, Bitmap>(16 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+}
 
-private val coverCache = ConcurrentHashMap<String, Bitmap>()
+private fun thumbUrl(url: String): String =
+    if (url.contains("music.126.net") && !url.contains("param="))
+        url + (if (url.contains("?")) "&" else "?") + "param=512y512"
+    else url
+
+/** Decode with bounds + sampling so a huge cover never allocates full-size. */
+private fun decodeSampled(bytes: ByteArray, maxDim: Int = 512): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= maxDim &&
+        bounds.outHeight / (sample * 2) >= maxDim) sample *= 2
+    val opts = BitmapFactory.Options().apply {
+        inSampleSize = sample
+        inPreferredConfig = Bitmap.Config.RGB_565
+    }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+}
 
 @Composable
 fun rememberCover(url: String): Bitmap? {
-    val state by produceState<Bitmap?>(initialValue = coverCache[url], url) {
+    val state by produceState<Bitmap?>(initialValue = coverCache.get(url), url) {
         if (url.isEmpty()) { value = null; return@produceState }
-        coverCache[url]?.let { value = it; return@produceState }
+        coverCache.get(url)?.let { value = it; return@produceState }
         value = withContext(Dispatchers.IO) {
             runCatching {
-                val bytes = Http.request(url, timeoutMs = 10000).bytes
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                if (bmp != null) {
-                    val scaled = if (bmp.width > 700) {
-                        Bitmap.createScaledBitmap(bmp, 700, 700 * bmp.height / bmp.width, true)
-                    } else bmp
-                    coverCache[url] = scaled
-                    scaled
-                } else null
+                val bytes = Http.request(thumbUrl(url), timeoutMs = 10000).bytes
+                if (bytes.size > 8 * 1024 * 1024) null
+                else decodeSampled(bytes)?.also { coverCache.put(url, it) }
             }.getOrNull()
         }
     }
@@ -87,9 +103,9 @@ val DefaultPalette = listOf(Color(0xFF14424E), Color(0xFF0B0E16), Color(0xFF3A21
 fun rememberPaletteColors(cover: Bitmap?): List<Color> {
     val raw by produceState(initialValue = DefaultPalette, cover) {
         value = withContext(Dispatchers.Default) {
-            if (cover == null) DefaultPalette
-            else {
-                val p = Palette.from(cover).generate()
+            if (cover == null || cover.isRecycled) DefaultPalette
+            else runCatching {
+                val p = Palette.from(cover).maximumColorCount(12).generate()
                 fun pick(c: Int, fallback: Color): Color =
                     if (c == 0) fallback else Color(c)
                 listOf(
@@ -97,7 +113,7 @@ fun rememberPaletteColors(cover: Bitmap?): List<Color> {
                     pick(p.getDarkVibrantColor(0), DefaultPalette[1]),
                     pick(p.getMutedColor(0), DefaultPalette[2]),
                 )
-            }
+            }.getOrDefault(DefaultPalette)
         }
     }
     val c0 by animateColorAsState(raw[0], tween(900), label = "pal0")
@@ -117,23 +133,33 @@ fun rememberPaletteColors(cover: Bitmap?): List<Color> {
 fun AmbientBackground(cover: Bitmap?, modifier: Modifier = Modifier) {
     val colors = rememberPaletteColors(cover)
     val transition = rememberInfiniteTransition(label = "ambient")
-    val t by transition.animateFloat(
+    val tState = transition.animateFloat(
         initialValue = 0f, targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(16000, easing = LinearEasing), RepeatMode.Reverse),
         label = "ambientT",
     )
     Box(modifier.fillMaxSize().background(Color(0xFF08090E))) {
-        if (cover != null) {
-            Image(
-                cover.asImageBitmap(), null,
-                Modifier.fillMaxSize()
-                    .graphicsLayer(scaleX = 1.45f, scaleY = 1.45f)
-                    .blur(70.dp),
-                contentScale = ContentScale.Crop,
-            )
+        if (cover != null && !cover.isRecycled) {
+            // 72px downscale stretched full-screen = soft blur, no RenderEffect
+            // (full-screen blur(70.dp) + infinite animation crashed/OOMed on
+            // some devices during playback).
+            val tiny = remember(cover) {
+                runCatching {
+                    Bitmap.createScaledBitmap(cover, 72, 72, true)
+                }.getOrNull()
+            }
+            if (tiny != null) {
+                Image(
+                    tiny.asImageBitmap(), null,
+                    Modifier.fillMaxSize()
+                        .graphicsLayer(scaleX = 1.25f, scaleY = 1.25f, alpha = 0.85f),
+                    contentScale = ContentScale.Crop,
+                )
+            }
         }
         // flowing palette wash
         Canvas(Modifier.fillMaxSize()) {
+            val t = tState.value // draw-phase read: redraw only, no recompose
             val w = size.width
             val h = size.height
             drawRect(

@@ -279,9 +279,9 @@ data class LyricLine(
 /** Parses LRC, keeping <mm:ss.xx> word timings when present (enhanced LRC / TTML-style). */
 fun parseLrc(raw: String): List<LyricLine> {
     val out = mutableListOf<LyricLine>()
-    val timeRe = Regex("""\[(\d+):(\d+(?:\.\d+)?)]""")
-    val wordRe = Regex("""<(\d+):(\d+(?:\.\d+)?)>([^<]*)""")
-    for (line in raw.lines()) {
+    val timeRe = Regex("""\[(\d{1,3}):(\d{1,2}(?:\.\d{1,3})?)]""")
+    val wordRe = Regex("""<(\d{1,3}):(\d{1,2}(?:\.\d{1,3})?)>([^<]*)""")
+    for (line in raw.lineSequence().take(3000)) {
         val matches = timeRe.findAll(line).toList()
         if (matches.isEmpty()) continue
         val body = line.replace(timeRe, "")
@@ -291,7 +291,7 @@ fun parseLrc(raw: String): List<LyricLine> {
                 m.groupValues[3],
             )
         }.filter { it.text.isNotEmpty() }.toList()
-        val text = body.replace(Regex("""<\d+:\d+(?:\.\d+)?>"""), "").trim()
+        val text = body.replace(Regex("""<\d{1,3}:\d{1,2}(?:\.\d{1,3})?>"""), "").trim()
         if (text.isEmpty()) continue
         for (m in matches) {
             val t = (m.groupValues[1].toLong() * 60_000 +

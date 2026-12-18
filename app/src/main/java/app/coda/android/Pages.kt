@@ -63,7 +63,7 @@ fun CollectionPage(state: AppState, info: CollectionInfo) {
             item {
                 PageTopBar(
                     when (info.kind) {
-                        "album" -> "专辑"; "artist" -> "歌手"
+                        "album" -> "专辑"; "artist" -> "歌手"; "toplist" -> "排行榜"
                         "local" -> "我的歌单"; else -> "歌单"
                     },
                     onBack = { state.closePage() },
@@ -242,7 +242,7 @@ fun ReportPage(state: AppState) {
             }
             if (topArtists.isNotEmpty()) {
                 item { SectionHeader("常听歌手") }
-                items(topArtists, key = { it.first }) { (artist, count) ->
+                itemsIndexed(topArtists, key = { i, it -> "ta$i" + it.first }) { _, (artist, count) ->
                     Column(Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
                         Row {
                             Text(artist.ifEmpty { "未知歌手" }, fontSize = 15.sp,
@@ -271,7 +271,7 @@ fun ReportPage(state: AppState) {
             }
             if (topSongs.isNotEmpty()) {
                 item { SectionHeader("常听歌曲") }
-                itemsIndexed(topSongs, key = { _, it -> it.first.songKey }) { index, (rec, count) ->
+                itemsIndexed(topSongs, key = { i, it -> "ts$i" + it.first.songKey }) { index, (rec, count) ->
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -332,6 +332,69 @@ fun DownloadsPage(state: AppState) {
                     GlassIconButton(IconKind.Close, onClick = { state.deleteDownload(song) },
                         size = 34.dp, iconSize = 14.dp, tint = TextSecondary)
                     Spacer(Modifier.width(14.dp))
+                }
+            }
+        }
+    }
+}
+
+// ---------- official charts （排行榜） ----------
+
+@Composable
+fun ToplistsPage(state: AppState) {
+    androidx.compose.runtime.LaunchedEffect(Unit) { state.loadToplists() }
+    Box(Modifier.fillMaxSize()) {
+        AmbientBackground(rememberCover(state.current?.img ?: ""))
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PageBottomPad) {
+            item { PageTopBar("排行榜", onBack = { state.showToplists = false }) }
+            item {
+                Column(Modifier.padding(horizontal = 20.dp)) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("官方榜单", style = CodaType.LargeTitle, color = TextPrimary)
+                    Spacer(Modifier.height(6.dp))
+                    Text("飙升、新歌、原创、热歌等网易云官方榜，点开可播放全部。",
+                        color = TextSecondary, fontSize = 14.sp)
+                    Spacer(Modifier.height(14.dp))
+                }
+            }
+            if (state.toplistsLoading && state.toplists.isEmpty()) {
+                item {
+                    Box(Modifier.fillMaxWidth().padding(40.dp),
+                        contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = Color.White)
+                    }
+                }
+            }
+            itemsIndexed(state.toplists, key = { i, it -> "chart$i" + it.key }) { _, chart ->
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)
+                        .glass(corner = 22.dp, alpha = 0.10f)
+                        .clickable { state.openCollection(chart) }
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Cover(chart.cover, 64.dp, 14.dp)
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(chart.name, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                            color = TextPrimary, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                        val meta = listOf(
+                            chart.subtitle,
+                            if (chart.trackCount > 0) "${chart.trackCount} 首" else "",
+                        ).filter { it.isNotEmpty() }.joinToString(" · ")
+                        if (meta.isNotEmpty()) {
+                            Spacer(Modifier.height(3.dp))
+                            Text(meta, style = CodaType.Caption, color = TextSecondary)
+                        }
+                        if (chart.description.isNotBlank()) {
+                            Spacer(Modifier.height(3.dp))
+                            Text(chart.description.trim(), fontSize = 13.sp,
+                                color = TextTertiary, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis, lineHeight = 18.sp)
+                        }
+                    }
+                    Text("›", fontSize = 22.sp, color = TextTertiary)
                 }
             }
         }

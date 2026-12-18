@@ -342,7 +342,7 @@ fun CommentsView(state: AppState, modifier: Modifier = Modifier) {
         return
     }
     LazyColumn(modifier.fillMaxWidth()) {
-        items(state.comments, key = { it.user + it.content }) { c ->
+        itemsIndexed(state.comments, key = { i, it -> "cm$i" + it.user + it.content }) { _, c ->
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 8.dp)
                     .glass(corner = 20.dp, alpha = 0.08f, elevation = 4.dp)

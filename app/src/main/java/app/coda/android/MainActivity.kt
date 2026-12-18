@@ -81,8 +81,8 @@ class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(Unit) {
             while (true) {
-                state.pollPosition()
-                delay(200)
+                runCatching { state.pollPosition() }
+                delay(250)
             }
         }
 
@@ -111,9 +111,10 @@ class MainActivity : ComponentActivity() {
             state.closePage()
         }
         BackHandler(!state.showNowPlaying && state.pageStack.isEmpty() &&
-            (state.showReport || state.showDownloads)) {
+            (state.showReport || state.showDownloads || state.showToplists)) {
             state.showReport = false
             state.showDownloads = false
+            state.showToplists = false
         }
 
         Box(Modifier.fillMaxSize()) {
@@ -132,6 +133,7 @@ class MainActivity : ComponentActivity() {
             }
             if (state.showReport) ReportPage(state)
             if (state.showDownloads) DownloadsPage(state)
+            if (state.showToplists) ToplistsPage(state)
 
             // floating glass dock: mini player + tab pill
             Column(
@@ -171,6 +173,7 @@ class MainActivity : ComponentActivity() {
                                     state.pageStack.clear()
                                     state.showReport = false
                                     state.showDownloads = false
+                                    state.showToplists = false
                                 }
                                 .padding(vertical = 7.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,

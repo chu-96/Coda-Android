@@ -116,7 +116,7 @@ object ExploreApi {
     /** Returns (info-with-description, songs). */
     fun collectionDetail(info: CollectionInfo): Pair<CollectionInfo, List<Song>> =
         when (info.kind) {
-            "playlist" -> playlistDetail(info)
+            "playlist", "toplist" -> playlistDetail(info)
             "album" -> albumDetail(info)
             "artist" -> artistDetail(info)
             else -> info to emptyList()
@@ -232,6 +232,36 @@ object ExploreApi {
         }
         return Aggregate(albums, artists, playlists)
     }
+
+    // ---- official charts （排行榜） ----
+
+    fun toplists(): List<CollectionInfo> {
+        val json = Http.json("https://music.163.com/api/toplist", wyHeaders)
+        val arr = json.optJSONArray("list") ?: return emptyList()
+        val out = mutableListOf<CollectionInfo>()
+        for (i in 0 until arr.length()) {
+            val c = arr.optJSONObject(i) ?: continue
+            if (c.optLong("id") == 0L) continue
+            out.add(CollectionInfo(
+                id = c.optLong("id").toString(), kind = "toplist",
+                name = c.optString("name"),
+                cover = https(c.optString("coverImgUrl")),
+                subtitle = c.optString("updateFrequency"),
+                description = c.optString("description"),
+                trackCount = c.optInt("trackCount"),
+                playCount = c.optDouble("playCount").toLong(),
+            ))
+        }
+        return out
+    }
+
+    /** The four main official charts, if the toplist endpoint is unreachable. */
+    fun fallbackToplists(): List<CollectionInfo> = listOf(
+        CollectionInfo("19723756", "toplist", "飙升榜", subtitle = "每日更新"),
+        CollectionInfo("3779629", "toplist", "新歌榜", subtitle = "每日更新"),
+        CollectionInfo("2884035", "toplist", "原创榜", subtitle = "每周四更新"),
+        CollectionInfo("3778678", "toplist", "热歌榜", subtitle = "每日更新"),
+    )
 
     // ---- comments ----
 

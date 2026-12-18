@@ -104,17 +104,17 @@ class Store(context: Context) {
 
     var quality: String
         get() = prefs.getString("quality", "320k") ?: "320k"
-        set(v) = prefs.edit().putString("quality", v).apply()
+        set(v) = runCatching { prefs.edit().putString("quality", v).apply() }
 
     var activeScriptId: String
         get() = prefs.getString("activeScript", "") ?: ""
-        set(v) = prefs.edit().putString("activeScript", v).apply()
+        set(v) = runCatching { prefs.edit().putString("activeScript", v).apply() }
 
     fun loadSongs(key: String): MutableList<Song> {
         val raw = prefs.getString(key, "[]") ?: "[]"
         val arr = runCatching { JSONArray(raw) }.getOrElse { JSONArray() }
         val out = mutableListOf<Song>()
-        for (i in 0 until arr.length()) out.add(Song.fromJson(arr.getJSONObject(i)))
+        for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { out.add(Song.fromJson(it)) }
         return out
     }
 
@@ -128,7 +128,7 @@ class Store(context: Context) {
         val raw = prefs.getString("scripts", "[]") ?: "[]"
         val arr = runCatching { JSONArray(raw) }.getOrElse { JSONArray() }
         val out = mutableListOf<LxScriptInfo>()
-        for (i in 0 until arr.length()) out.add(LxScriptInfo.fromJson(arr.getJSONObject(i)))
+        for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { out.add(LxScriptInfo.fromJson(it)) }
         return out
     }
 
@@ -147,7 +147,7 @@ class Store(context: Context) {
         val arr = runCatching { JSONArray(prefs.getString("localPlaylists", "[]")) }
             .getOrElse { JSONArray() }
         val out = mutableListOf<LocalPlaylist>()
-        for (i in 0 until arr.length()) out.add(LocalPlaylist.fromJson(arr.getJSONObject(i)))
+        for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { out.add(LocalPlaylist.fromJson(it)) }
         return out
     }
     fun saveLocalPlaylists(list: List<LocalPlaylist>) {
@@ -159,7 +159,7 @@ class Store(context: Context) {
         val arr = runCatching { JSONArray(prefs.getString("savedCollections", "[]")) }
             .getOrElse { JSONArray() }
         val out = mutableListOf<CollectionInfo>()
-        for (i in 0 until arr.length()) out.add(CollectionInfo.fromJson(arr.getJSONObject(i)))
+        for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { out.add(CollectionInfo.fromJson(it)) }
         return out
     }
     fun saveSavedCollections(list: List<CollectionInfo>) {
@@ -171,7 +171,7 @@ class Store(context: Context) {
         val arr = runCatching { JSONArray(prefs.getString("playRecords", "[]")) }
             .getOrElse { JSONArray() }
         val out = mutableListOf<PlayRecord>()
-        for (i in 0 until arr.length()) out.add(PlayRecord.fromJson(arr.getJSONObject(i)))
+        for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { out.add(PlayRecord.fromJson(it)) }
         return out
     }
     fun saveRecords(list: List<PlayRecord>) {
@@ -259,7 +259,7 @@ data class LocalPlaylist(
         fun fromJson(o: JSONObject): LocalPlaylist {
             val songs = mutableListOf<Song>()
             val arr = o.optJSONArray("songs") ?: JSONArray()
-            for (i in 0 until arr.length()) songs.add(Song.fromJson(arr.getJSONObject(i)))
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { songs.add(Song.fromJson(it)) }
             return LocalPlaylist(
                 o.optString("id"), o.optString("name"), songs,
                 o.optLong("createdAt", System.currentTimeMillis()),

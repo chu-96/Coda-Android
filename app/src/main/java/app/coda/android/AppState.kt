@@ -73,6 +73,9 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
     var pageLoading by mutableStateOf(false)
     var showReport by mutableStateOf(false)
     var showDownloads by mutableStateOf(false)
+    var showToplists by mutableStateOf(false)
+    val toplists = mutableStateListOf<CollectionInfo>()
+    var toplistsLoading by mutableStateOf(false)
 
     // comments
     val comments = mutableStateListOf<SongComment>()
@@ -95,6 +98,9 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
     private var player: ExoPlayer? = null
     private var resolveJob: Job? = null
     private var lyricJob: Job? = null
+    private var crossfadeJob: Job? = null
+    private var retryCount = 0
+    private var retryForKey: String? = null
 
     init {
         val active = scripts.firstOrNull { it.id == activeScriptId }
@@ -128,19 +134,58 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
         p.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 isPlaying = p.isPlayingSafe
+                if (state == Player.STATE_READY) retryCount = 0
                 if (state == Player.STATE_ENDED) onTrackEnded()
             }
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
             }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                toast("播放失败：${error.errorCodeName}，换个音源或音质试试")
-                isPlaying = false
+                // URL expired / network drop mid-song: re-resolve and resume
+                // at the same position, up to 2 retries per track.
+                val song = current
+                val pos = runCatching { p.currentPosition }.getOrDefault(0L)
+                if (song != null && retryCount < 2) {
+                    retryCount++
+                    retryForKey = song.key
+                    toast("播放中断，正在重试（$retryCount/2）…")
+                    scope.launch {
+                        kotlinx.coroutines.delay(800L * retryCount)
+                        if (current?.key != song.key) return@launch
+                        runCatching {
+                            val url = resolveUrl(song)
+                            ensurePlayer { np ->
+                                np.setMediaItem(mediaItemFor(song, url))
+                                np.prepare()
+                                if (pos > 0) np.seekTo(pos)
+                                np.play()
+                                isPlaying = true
+                            }
+                        }.onFailure {
+                            toast("播放失败：${error.errorCodeName}，换个音源或音质试试")
+                            isPlaying = false
+                        }
+                    }
+                } else {
+                    toast("播放失败：${error.errorCodeName}，换个音源或音质试试")
+                    isPlaying = false
+                }
             }
         })
     }
 
     fun pollPosition() {
+        // Never let the 200ms poll crash the app (e.g. player released when
+        // the service was stopped by the system / notification swipe).
+        if (player != null && PlaybackService.playerInstance !== player) {
+            player = PlaybackService.playerInstance
+            listenerAttached = false
+            player?.let { attachPlayer(it) }
+        }
+        runCatching { pollPositionInner() }
+    }
+
+    private fun pollPositionInner() {
         player?.let { p ->
             positionMs = p.currentPosition.coerceAtLeast(0)
             durationMs = p.duration.let { d -> if (d > 0) d else 0L }
@@ -155,7 +200,10 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
                             val now = System.currentTimeMillis()
                             if (now - lastRecordSave > 15000) {
                                 lastRecordSave = now
-                                store.saveRecords(records)
+                                val snapshot = records.toList()
+                                scope.launch(Dispatchers.IO) {
+                                    runCatching { store.saveRecords(snapshot) }
+                                }
                             }
                         }
                     }
@@ -164,23 +212,34 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
             lastPollPos = positionMs
             // AutoMix-lite: crossfade into the next track
             val remain = durationMs - positionMs
-            if (crossfadeSec > 0 && p.isPlayingSafe && durationMs > 0 &&
+            if (crossfadeSec > 0 && p.isPlayingSafe && durationMs > 30_000 &&
+                positionMs > durationMs / 2 &&
                 remain in 1..(crossfadeSec * 1000L) &&
-                crossfadeTriggeredFor != current?.key && queue.size > 1
+                crossfadeTriggeredFor != current?.key && queue.size > 1 &&
+                crossfadeJob?.isActive != true
             ) {
                 crossfadeTriggeredFor = current?.key
-                scope.launch {
-                    val steps = 10
-                    for (i in steps downTo 1) {
-                        player?.volume = i.toFloat() / steps
-                        kotlinx.coroutines.delay((crossfadeSec * 1000L) / steps)
+                val fromKey = current?.key
+                crossfadeJob = scope.launch {
+                    try {
+                        val steps = 10
+                        for (i in steps downTo 1) {
+                            if (current?.key != fromKey) return@launch
+                            player?.volume = i.toFloat() / steps
+                            kotlinx.coroutines.delay((crossfadeSec * 1000L) / steps)
+                        }
+                        if (current?.key != fromKey || player?.isPlayingSafe != true) {
+                            return@launch
+                        }
+                        crossfadeJob = null // next()->playAt must not cancel us
+                        next()
+                        for (i in 1..steps) {
+                            player?.volume = i.toFloat() / steps
+                            kotlinx.coroutines.delay(120)
+                        }
+                    } finally {
+                        runCatching { player?.volume = 1f }
                     }
-                    next()
-                    for (i in 1..steps) {
-                        player?.volume = i.toFloat() / steps
-                        kotlinx.coroutines.delay(120)
-                    }
-                    player?.volume = 1f
                 }
             }
         }
@@ -189,7 +248,10 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
     fun setCrossfade(sec: Int) {
         crossfadeSec = sec
         store.crossfadeSec = sec
-        if (sec == 0) player?.volume = 1f
+        if (sec == 0) {
+            crossfadeJob?.cancel(); crossfadeJob = null
+            runCatching { player?.volume = 1f }
+        }
     }
 
     fun search(resetPage: Boolean = true) {
@@ -247,11 +309,14 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
         lyrics = emptyList()
         comments.clear(); commentPage = 1
         lastPollPos = 0
-        player?.volume = 1f
+        crossfadeJob?.cancel(); crossfadeJob = null
+        if (retryForKey != song.key) retryCount = 0
+        runCatching { player?.volume = 1f }
         records.add(PlayRecord(song.key, song.name, song.singer, song.img,
             System.currentTimeMillis()))
         while (records.size > 2000) records.removeAt(0)
-        store.saveRecords(records)
+        val snapshot = records.toList()
+        scope.launch(Dispatchers.IO) { runCatching { store.saveRecords(snapshot) } }
         addRecent(song)
         loadLyrics(song)
         resolveJob?.cancel()
@@ -259,11 +324,14 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
         resolveJob = scope.launch {
             try {
                 val url = resolveUrl(song)
+                if (current?.key != song.key) return@launch
                 ensurePlayer { p ->
-                    p.setMediaItem(mediaItemFor(song, url))
-                    p.prepare()
-                    p.play()
-                    isPlaying = true
+                    runCatching {
+                        p.setMediaItem(mediaItemFor(song, url))
+                        p.prepare()
+                        p.play()
+                        isPlaying = true
+                    }.onFailure { toast("播放失败：${it.message}") }
                 }
             } catch (e: Exception) {
                 toast(e.message ?: "取链失败")
@@ -318,11 +386,17 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
             current?.let { playSong(it) }
             return
         }
-        if (p.isPlayingSafe) { p.pause(); isPlaying = false }
-        else {
-            if (p.playbackState == Player.STATE_IDLE && current != null) playAt(queueIndex)
-            else { p.play(); isPlaying = true }
-        }
+        runCatching {
+            if (p.isPlayingSafe) {
+                crossfadeJob?.cancel(); crossfadeJob = null
+                p.volume = 1f
+                p.pause(); isPlaying = false
+            } else {
+                if (p.playbackState == Player.STATE_IDLE && current != null) playAt(queueIndex)
+                else if (p.playbackState == Player.STATE_ENDED && current != null) playAt(queueIndex)
+                else { p.play(); isPlaying = true }
+            }
+        }.onFailure { current?.let { playAt(queueIndex.coerceAtLeast(0)) } }
     }
 
     fun next() {
@@ -339,8 +413,9 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
     }
 
     fun seekTo(ms: Long) {
-        player?.seekTo(ms)
-        positionMs = ms
+        crossfadeTriggeredFor = null
+        runCatching { player?.seekTo(ms.coerceAtLeast(0)) }
+        positionMs = ms.coerceAtLeast(0)
     }
 
     fun toggleFavorite(song: Song) {
@@ -481,6 +556,8 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
                 recommended.clear(); recommended.addAll(rec)
                 newSongs.clear(); newSongs.addAll(fresh)
                 categoryPlaylists.clear(); categoryPlaylists.addAll(cat)
+            } catch (e: Exception) {
+                // keep whatever already loaded
             } finally { exploreLoading = false }
         }
     }
@@ -494,6 +571,22 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
             if (exploreCategory == cat) {
                 categoryPlaylists.clear(); categoryPlaylists.addAll(list)
             }
+        }
+    }
+
+    fun loadToplists() {
+        if (toplistsLoading || toplists.isNotEmpty()) return
+        toplistsLoading = true
+        scope.launch {
+            try {
+                val list = withContext(Dispatchers.IO) {
+                    runCatching { ExploreApi.toplists() }.getOrDefault(emptyList())
+                }
+                toplists.clear()
+                toplists.addAll(list.ifEmpty { ExploreApi.fallbackToplists() })
+            } catch (e: Exception) {
+                if (toplists.isEmpty()) toplists.addAll(ExploreApi.fallbackToplists())
+            } finally { toplistsLoading = false }
         }
     }
 
