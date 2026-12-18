@@ -139,24 +139,49 @@ class AppState(private val context: Context, parentScope: CoroutineScope) {
 
     fun toast(msg: String) { message = msg }
 
+    private var serviceStarting = false
+    private val pendingPlayerCallbacks = mutableListOf<(ExoPlayer) -> Unit>()
+
     private fun ensurePlayer(onReady: (ExoPlayer) -> Unit) {
         PlaybackService.playerInstance?.let {
             attachPlayer(it)
             onReady(it)
             return
         }
+        // Queue callbacks instead of overwriting onServiceReady, and start
+        // the service only once: repeated startForegroundService() calls
+        // each re-arm Android's 5s startForeground deadline.
+        pendingPlayerCallbacks += onReady
+        if (serviceStarting || PlaybackService.instance != null) return
+        serviceStarting = true
         PlaybackService.onServiceReady = { p ->
+            serviceStarting = false
             attachPlayer(p)
-            onReady(p)
+            val callbacks = pendingPlayerCallbacks.toList()
+            pendingPlayerCallbacks.clear()
+            callbacks.forEach { runCatching { it(p) } }
         }
         runCatching {
             ContextCompat.startForegroundService(
                 context, Intent(context, PlaybackService::class.java)
             )
         }.onFailure {
+            serviceStarting = false
+            pendingPlayerCallbacks.clear()
             CrashLog.record(context, "fgs", it, fatal = false)
             toast("播放服务启动失败：${it.message}")
             busy = false
+        }
+        // Watchdog: if the service died before signalling ready, don't
+        // wedge ensurePlayer forever.
+        scope.launch {
+            kotlinx.coroutines.delay(8_000)
+            if (serviceStarting && PlaybackService.playerInstance == null) {
+                serviceStarting = false
+                pendingPlayerCallbacks.clear()
+                busy = false
+                toast("播放服务启动超时，请重试")
+            }
         }
     }
 

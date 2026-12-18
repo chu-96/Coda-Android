@@ -1,7 +1,14 @@
 package app.coda.android
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -20,6 +27,18 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
+        // CRITICAL: startForegroundService() gives us ~5s to call
+        // startForeground(), otherwise Android kills the whole app with
+        // ForegroundServiceDidNotStartInTimeException. Media3 only promotes
+        // the service once playback/notification state requires it, which
+        // may be too late (buffering, paused, permission denied...).
+        // Promote immediately with a placeholder notification BEFORE
+        // building ExoPlayer/MediaSession; Media3's provider later
+        // replaces this notification (same id) with the media controls.
+        if (!promoteToForeground()) {
+            stopSelf()
+            return
+        }
         val httpFactory = DefaultHttpDataSource.Factory()
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(20_000)
@@ -59,6 +78,53 @@ class PlaybackService : MediaSessionService() {
         onServiceReady?.invoke(player)
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // Every startForegroundService() call re-arms the 5s deadline,
+        // even when the service is already running: re-promote first.
+        if (!promoteToForeground()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    private fun promoteToForeground(): Boolean {
+        return try {
+            val manager = getSystemService(NotificationManager::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                manager?.createNotificationChannel(
+                    NotificationChannel(
+                        CHANNEL_ID, "播放", NotificationManager.IMPORTANCE_LOW
+                    ).apply { description = "Coda双开 播放控制" }
+                )
+            }
+            val pending = PendingIntent.getActivity(
+                this, 0, Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_media_play)
+                .setContentTitle("Coda双开")
+                .setContentText("正在准备播放…")
+                .setContentIntent(pending)
+                .setOngoing(true)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(
+                    this, NOTIFICATION_ID, notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (e: Exception) {
+            runCatching { CrashLog.record(this, "fgs-promote", e, fatal = false) }
+            false
+        }
+    }
+
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Keep playing from the notification; only stop when paused/idle.
         val p = session?.player
@@ -84,6 +150,10 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
+        // Same id as Media3 DefaultMediaNotificationProvider's default, so
+        // its media notification replaces our placeholder in place.
+        private const val NOTIFICATION_ID = 1001
+        private const val CHANNEL_ID = "coda_playback"
         @Volatile var instance: PlaybackService? = null
         @Volatile var playerInstance: ExoPlayer? = null
         @Volatile var onServiceReady: ((ExoPlayer) -> Unit)? = null

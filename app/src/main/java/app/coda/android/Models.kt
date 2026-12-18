@@ -104,11 +104,11 @@ class Store(context: Context) {
 
     var quality: String
         get() = prefs.getString("quality", "320k") ?: "320k"
-        set(v) = runCatching { prefs.edit().putString("quality", v).apply() }.let { }
+        set(v) = runCatching { prefs.edit().putString("quality", v).apply() }
 
     var activeScriptId: String
         get() = prefs.getString("activeScript", "") ?: ""
-        set(v) = runCatching { prefs.edit().putString("activeScript", v).apply() }.let { }
+        set(v) = runCatching { prefs.edit().putString("activeScript", v).apply() }
 
     fun loadSongs(key: String): MutableList<Song> {
         val raw = prefs.getString(key, "[]") ?: "[]"
