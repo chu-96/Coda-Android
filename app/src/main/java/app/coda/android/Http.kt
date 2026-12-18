@@ -23,6 +23,7 @@ object Http {
         body: String? = null,
         timeoutMs: Int = 15000,
         followRedirects: Boolean = true,
+        maxBytes: Int = 24 * 1024 * 1024,
     ): Resp {
         var current = url
         var m = method.uppercase()
@@ -56,7 +57,21 @@ object Http {
                 }
             }
             val stream = if (status in 200..399) conn.inputStream else conn.errorStream
-            val bytes = stream?.readBytes() ?: ByteArray(0)
+            // Bounded read: an unbounded readBytes() on a big audio/image
+            // response OOM-killed the app mid-song.
+            val bytes = if (stream == null) ByteArray(0) else stream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(64 * 1024)
+                var total = 0
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > maxBytes) throw Exception("响应过大")
+                    out.write(buf, 0, n)
+                }
+                out.toByteArray()
+            }
             conn.disconnect()
             return Resp(status, respHeaders, String(bytes, Charsets.UTF_8), bytes)
         }
@@ -73,4 +88,39 @@ object Http {
 
     fun json(url: String, headers: Map<String, String> = emptyMap()): JSONObject =
         JSONObject(get(url, headers))
+}
+
+/** Stream a (possibly large) audio file to disk without holding it in RAM. */
+fun Http.downloadTo(url: String, dest: java.io.File, timeoutMs: Int = 60000): Long {
+    var current = url
+    repeat(6) {
+        val conn = URL(current).openConnection() as HttpURLConnection
+        conn.instanceFollowRedirects = false
+        conn.connectTimeout = timeoutMs
+        conn.readTimeout = timeoutMs
+        conn.setRequestProperty("User-Agent", UA)
+        val status = conn.responseCode
+        if (status in 301..308 && status != 304) {
+            val loc = conn.getHeaderField("Location")
+            conn.disconnect()
+            if (!loc.isNullOrBlank()) { current = URL(URL(current), loc).toString(); return@repeat }
+        }
+        if (status !in 200..299) { conn.disconnect(); throw Exception("HTTP $status") }
+        var total = 0L
+        conn.inputStream.use { input ->
+            dest.outputStream().use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > 300L * 1024 * 1024) throw Exception("文件过大")
+                    out.write(buf, 0, n)
+                }
+            }
+        }
+        conn.disconnect()
+        return total
+    }
+    throw Exception("重定向过多")
 }

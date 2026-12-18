@@ -6,7 +6,9 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Base64
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.security.KeyFactory
@@ -32,7 +34,9 @@ import kotlinx.coroutines.withTimeout
  * utils { crypto, buffer, zlib } }. Sources only resolve musicUrl/lyric/pic;
  * search is done by the app itself.
  */
-class LxEngine(context: Context) {
+class LxEngine(private val appContext: Context) {
+    /** Called when the WebView renderer dies / engine becomes unusable. */
+    @Volatile var onEngineDied: ((String) -> Unit)? = null
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newCachedThreadPool()
     private var webView: WebView? = null
@@ -117,26 +121,27 @@ class LxEngine(context: Context) {
                         put("bodyB64", Base64.encodeToString(resp.bytes, Base64.NO_WRAP))
                     }
                     eval("__lxReqCb($id, null, ${JSONObject.quote(respJson.toString())})")
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     eval("__lxReqCb($id, ${JSONObject.quote(e.message ?: "network error")}, null)")
                 }
             }
         }
 
         @JavascriptInterface
-        fun md5(text: String): String =
+        fun md5(text: String): String = runCatching {
             MessageDigest.getInstance("MD5").digest(text.toByteArray(Charsets.UTF_8))
                 .joinToString("") { "%02x".format(it) }
+        }.getOrDefault("")
 
         @JavascriptInterface
-        fun randomBytesB64(size: Int): String {
+        fun randomBytesB64(size: Int): String = runCatching {
             val bytes = ByteArray(size.coerceIn(0, 4096))
             SecureRandom().nextBytes(bytes)
-            return Base64.encodeToString(bytes, Base64.NO_WRAP)
-        }
+            Base64.encodeToString(bytes, Base64.NO_WRAP)
+        }.getOrDefault("")
 
         @JavascriptInterface
-        fun aesEncryptB64(dataB64: String, mode: String, keyB64: String, ivB64: String): String {
+        fun aesEncryptB64(dataB64: String, mode: String, keyB64: String, ivB64: String): String = runCatching {
             val data = Base64.decode(dataB64, Base64.DEFAULT)
             val key = Base64.decode(keyB64, Base64.DEFAULT)
             val iv = if (ivB64.isEmpty()) ByteArray(0) else Base64.decode(ivB64, Base64.DEFAULT)
@@ -152,11 +157,11 @@ class LxEngine(context: Context) {
             val keySpec = SecretKeySpec(key, "AES")
             if (transformation.contains("ECB")) cipher.init(Cipher.ENCRYPT_MODE, keySpec)
             else cipher.init(Cipher.ENCRYPT_MODE, keySpec, IvParameterSpec(iv.copyOf(16)))
-            return Base64.encodeToString(cipher.doFinal(data), Base64.NO_WRAP)
-        }
+            Base64.encodeToString(cipher.doFinal(data), Base64.NO_WRAP)
+        }.getOrDefault("")
 
         @JavascriptInterface
-        fun rsaEncryptB64(dataB64: String, pem: String): String {
+        fun rsaEncryptB64(dataB64: String, pem: String): String = runCatching {
             val data = Base64.decode(dataB64, Base64.DEFAULT)
             val keyText = pem.replace(Regex("-----\\w+ PUBLIC KEY-----"), "").replace("\\s".toRegex(), "")
             val keyBytes = Base64.decode(keyText, Base64.DEFAULT)
@@ -166,11 +171,11 @@ class LxEngine(context: Context) {
             cipher.init(Cipher.ENCRYPT_MODE, publicKey)
             val padded = ByteArray(128)
             System.arraycopy(data, 0, padded, 128 - data.size.coerceAtMost(128), data.size.coerceAtMost(128))
-            return Base64.encodeToString(cipher.doFinal(padded), Base64.NO_WRAP)
-        }
+            Base64.encodeToString(cipher.doFinal(padded), Base64.NO_WRAP)
+        }.getOrDefault("")
 
         @JavascriptInterface
-        fun inflateB64(dataB64: String): String {
+        fun inflateB64(dataB64: String): String = runCatching {
             val data = Base64.decode(dataB64, Base64.DEFAULT)
             val inflater = Inflater()
             inflater.setInput(data)
@@ -182,11 +187,11 @@ class LxEngine(context: Context) {
                 out.write(buf, 0, n)
             }
             inflater.end()
-            return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-        }
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        }.getOrDefault("")
 
         @JavascriptInterface
-        fun deflateB64(dataB64: String): String {
+        fun deflateB64(dataB64: String): String = runCatching {
             val data = Base64.decode(dataB64, Base64.DEFAULT)
             val deflater = Deflater()
             deflater.setInput(data)
@@ -199,27 +204,57 @@ class LxEngine(context: Context) {
                 out.write(buf, 0, n)
             }
             deflater.end()
-            return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-        }
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        }.getOrDefault("")
 
         @JavascriptInterface
         fun log(message: String) { /* script console, ignore */ }
     }
 
-    init {
-        main.post {
-            @SuppressLint("SetJavaScriptEnabled")
-            val wv = WebView(context.applicationContext)
+    init { main.post { ensureWebView() } }
+
+    /** (Re)create the hidden WebView. Creation can throw on devices with a
+     *  broken/missing WebView provider — never let that crash the app.
+     *  A renderer-process crash (common under memory pressure mid-song)
+     *  kills the whole app process unless onRenderProcessGone returns true. */
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun ensureWebView(): Boolean {
+        if (webView != null) return true
+        return runCatching {
+            val wv = WebView(appContext.applicationContext)
             wv.settings.javaScriptEnabled = true
             wv.settings.domStorageEnabled = false
+            wv.webViewClient = object : WebViewClient() {
+                override fun onRenderProcessGone(
+                    view: WebView?, detail: RenderProcessGoneDetail?,
+                ): Boolean {
+                    // Renderer died: fail in-flight calls, drop the WebView
+                    // so the next load() recreates it, keep the app alive.
+                    loaded = false
+                    val err = Exception("音源引擎进程崩溃，已自动恢复，请重试播放")
+                    pending.values.forEach { p -> main.post { p.fail(err) } }
+                    pending.clear()
+                    if (webView === view) webView = null
+                    runCatching { view?.destroy() }
+                    main.post { onEngineDied?.invoke(err.message ?: "") }
+                    return true
+                }
+            }
             wv.addJavascriptInterface(Bridge(), "CodaBridge")
             wv.loadDataWithBaseURL("about:blank", "<html><body></body></html>", "text/html", "utf-8", null)
             webView = wv
+            true
+        }.getOrElse {
+            CrashLog.record(appContext, "lx-webview", it, fatal = false)
+            false
         }
     }
 
     private fun eval(js: String) {
-        main.post { webView?.evaluateJavascript(js, null) }
+        main.post {
+            if (webView == null) ensureWebView()
+            runCatching { webView?.evaluateJavascript(js, null) }
+        }
     }
 
     fun supports(source: String, action: String): Boolean {
@@ -235,6 +270,10 @@ class LxEngine(context: Context) {
     }
 
     suspend fun load(script: String, info: LxScriptInfo): JSONObject {
+        val ready = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+            ensureWebView()
+        }
+        if (!ready) throw Exception("WebView 不可用，音源引擎无法启动")
         loaded = false
         scriptName = info.name
         val header = JSONObject().apply {

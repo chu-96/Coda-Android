@@ -125,16 +125,28 @@ object ExploreApi {
     private fun playlistDetail(info: CollectionInfo): Pair<CollectionInfo, List<Song>> {
         val json = Http.json(
             "https://music.163.com/api/playlist/detail?id=${info.id}", wyHeaders)
-        val result = json.optJSONObject("result") ?: return info to emptyList()
-        val songs = wySongs(result.optJSONArray("tracks"))
-        val creator = result.optJSONObject("creator")?.optString("nickname") ?: ""
+        var result = json.optJSONObject("result")
+        var songs = wySongs(result?.optJSONArray("tracks"))
+        if (songs.isEmpty()) {
+            // Some charts/playlists return no tracks on the legacy endpoint;
+            // fall back to the v3 detail endpoint instead of an empty page.
+            runCatching {
+                val v3 = Http.json(
+                    "https://music.163.com/api/v3/playlist/detail?id=${info.id}", wyHeaders)
+                val pl = v3.optJSONObject("playlist")
+                val v3Songs = wySongs(pl?.optJSONArray("tracks"))
+                if (v3Songs.isNotEmpty()) { result = pl; songs = v3Songs }
+            }
+        }
+        if (result == null) return info to songs
+        val creator = result?.optJSONObject("creator")?.optString("nickname") ?: ""
         return info.copy(
-            name = result.optString("name").ifEmpty { info.name },
-            cover = https(result.optString("coverImgUrl")).ifEmpty { info.cover },
+            name = (result?.optString("name") ?: "").ifEmpty { info.name },
+            cover = https(result?.optString("coverImgUrl") ?: "").ifEmpty { info.cover },
             subtitle = if (creator.isNotEmpty()) "by $creator" else info.subtitle,
-            description = result.optString("description"),
+            description = result?.optString("description") ?: "",
             trackCount = songs.size,
-            playCount = result.optDouble("playCount").toLong(),
+            playCount = result?.optDouble("playCount")?.toLong() ?: 0L,
         ) to songs
     }
 

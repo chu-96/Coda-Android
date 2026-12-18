@@ -12,8 +12,8 @@ android {
         applicationId = "app.coda.dual"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.2.1-dual"
+        versionCode = 14
+        versionName = "0.2.3-dual"
     }
 
     signingConfigs {

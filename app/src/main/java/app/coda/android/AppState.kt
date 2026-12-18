@@ -14,19 +14,38 @@ import androidx.media3.exoplayer.ExoPlayer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
 import kotlin.random.Random
 
-class AppState(private val context: Context, val scope: CoroutineScope) {
+class AppState(private val context: Context, parentScope: CoroutineScope) {
+    // Own supervised scope: an uncaught exception in any launch (incl.
+    // Errors that catch(Exception) misses) must toast + log, not crash.
+    val scope: CoroutineScope = CoroutineScope(
+        parentScope.coroutineContext + SupervisorJob() +
+            CoroutineExceptionHandler { _, e ->
+                if (e !is CancellationException) {
+                    CrashLog.record(context, "coroutine", e, fatal = false)
+                    message = "出错了：${e.message ?: e.javaClass.simpleName}"
+                    busy = false; searching = false
+                }
+            }
+    )
     val store = Store(context)
     val lx = LxEngine(context)
 
     var tab by mutableIntStateOf(0) // 0 search, 1 library, 2 sources
     var showNowPlaying by mutableStateOf(false)
     var message by mutableStateOf<String?>(null)
+    var crashSummary by mutableStateOf(CrashLog.summary(context))
+    fun refreshCrashLog() { crashSummary = CrashLog.summary(context) }
+    fun crashLogFull(): String = CrashLog.full(context)
+    fun clearCrashLog() { CrashLog.clear(context); crashSummary = null }
     var busy by mutableStateOf(false)
 
     // search
@@ -37,13 +56,13 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
     var searchPage by mutableIntStateOf(1)
 
     // library
-    val favorites = mutableStateListOf<Song>().apply { addAll(store.loadSongs("favorites")) }
-    val recent = mutableStateListOf<Song>().apply { addAll(store.loadSongs("recent")) }
+    val favorites = mutableStateListOf<Song>().apply { addAll(runCatching { store.loadSongs("favorites") }.getOrDefault(emptyList())) }
+    val recent = mutableStateListOf<Song>().apply { addAll(runCatching { store.loadSongs("recent") }.getOrDefault(emptyList())) }
     val queue = mutableStateListOf<Song>()
     var queueIndex by mutableIntStateOf(-1)
 
     // scripts
-    val scripts = mutableStateListOf<LxScriptInfo>().apply { addAll(store.loadScripts()) }
+    val scripts = mutableStateListOf<LxScriptInfo>().apply { addAll(runCatching { store.loadScripts() }.getOrDefault(emptyList())) }
     var activeScriptId by mutableStateOf(store.activeScriptId)
     var quality by mutableStateOf(store.quality)
     var lxReady by mutableStateOf(false)
@@ -84,12 +103,12 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
 
     // local playlists / saved / downloads / stats
     val localPlaylists = mutableStateListOf<LocalPlaylist>()
-        .apply { addAll(store.loadLocalPlaylists()) }
+        .apply { addAll(runCatching { store.loadLocalPlaylists() }.getOrDefault(emptyList())) }
     val savedCollections = mutableStateListOf<CollectionInfo>()
-        .apply { addAll(store.loadSavedCollections()) }
-    val downloads = mutableStateListOf<Song>().apply { addAll(store.loadDownloads()) }
+        .apply { addAll(runCatching { store.loadSavedCollections() }.getOrDefault(emptyList())) }
+    val downloads = mutableStateListOf<Song>().apply { addAll(runCatching { store.loadDownloads() }.getOrDefault(emptyList())) }
     val downloading = mutableStateListOf<String>()
-    val records = mutableStateListOf<PlayRecord>().apply { addAll(store.loadRecords()) }
+    val records = mutableStateListOf<PlayRecord>().apply { addAll(runCatching { store.loadRecords() }.getOrDefault(emptyList())) }
     var crossfadeSec by mutableIntStateOf(store.crossfadeSec)
     private var crossfadeTriggeredFor: String? = null
     private var lastPollPos = 0L
@@ -103,6 +122,15 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
     private var retryForKey: String? = null
 
     init {
+        lx.onEngineDied = { msg ->
+            lxReady = false
+            lxStatus = msg
+            toast(msg)
+            // auto-reload the active script into a fresh WebView
+            scripts.firstOrNull { it.id == activeScriptId }?.let { info ->
+                scope.launch { runCatching { loadScript(info, silent = true) } }
+            }
+        }
         val active = scripts.firstOrNull { it.id == activeScriptId }
         if (active != null) {
             scope.launch { runCatching { loadScript(active, silent = true) } }
@@ -121,9 +149,15 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
             attachPlayer(p)
             onReady(p)
         }
-        ContextCompat.startForegroundService(
-            context, Intent(context, PlaybackService::class.java)
-        )
+        runCatching {
+            ContextCompat.startForegroundService(
+                context, Intent(context, PlaybackService::class.java)
+            )
+        }.onFailure {
+            CrashLog.record(context, "fgs", it, fatal = false)
+            toast("播放服务启动失败：${it.message}")
+            busy = false
+        }
     }
 
     private var listenerAttached = false
@@ -133,9 +167,11 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
         listenerAttached = true
         p.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
-                isPlaying = p.isPlayingSafe
-                if (state == Player.STATE_READY) retryCount = 0
-                if (state == Player.STATE_ENDED) onTrackEnded()
+                runCatching {
+                    isPlaying = p.isPlayingSafe
+                    if (state == Player.STATE_READY) retryCount = 0
+                    if (state == Player.STATE_ENDED) onTrackEnded()
+                }
             }
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -333,7 +369,10 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
                         isPlaying = true
                     }.onFailure { toast("播放失败：${it.message}") }
                 }
-            } catch (e: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                CrashLog.record(context, "resolve", e, fatal = false)
                 toast(e.message ?: "取链失败")
                 isPlaying = false
             } finally {
@@ -609,6 +648,7 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
                 if (pageStack.lastOrNull()?.key == info.key) {
                     pageStack[pageStack.lastIndex] = detail
                     pageSongs = songs
+                    if (songs.isEmpty()) toast("这个榜单暂时没拉到歌曲，稍后再试")
                 }
             } catch (e: Exception) {
                 toast("打开失败：${e.message}")
@@ -712,9 +752,11 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
             try {
                 val url = resolveUrl(song)
                 withContext(Dispatchers.IO) {
-                    val bytes = Http.request(url, timeoutMs = 60000).bytes
-                    if (bytes.size < 1024) throw Exception("下载内容异常")
-                    downloadFile(song).writeBytes(bytes)
+                    // stream to disk: whole-file-in-RAM OOM-crashed on FLAC
+                    val tmp = java.io.File(downloadFile(song).path + ".part")
+                    val n = Http.downloadTo(url, tmp)
+                    if (n < 1024) { tmp.delete(); throw Exception("下载内容异常") }
+                    tmp.renameTo(downloadFile(song))
                 }
                 if (downloads.none { it.key == song.key }) downloads.add(0, song)
                 store.saveDownloads(downloads)

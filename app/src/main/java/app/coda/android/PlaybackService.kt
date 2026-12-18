@@ -49,9 +49,11 @@ class PlaybackService : MediaSessionService() {
         session = MediaSession.Builder(this, player)
             .setSessionActivity(pending)
             .build()
-        setMediaNotificationProvider(
-            DefaultMediaNotificationProvider.Builder(this).build()
-        )
+        runCatching {
+            setMediaNotificationProvider(
+                DefaultMediaNotificationProvider.Builder(this).build()
+            )
+        }
         instance = this
         playerInstance = player
         onServiceReady?.invoke(player)
@@ -69,9 +71,11 @@ class PlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
 
     override fun onDestroy() {
-        session?.run {
-            player.release()
-            release()
+        runCatching {
+            session?.run {
+                player.release()
+                release()
+            }
         }
         session = null
         if (instance === this) instance = null
@@ -88,7 +92,10 @@ class PlaybackService : MediaSessionService() {
 
 fun mediaItemFor(song: Song, url: String): MediaItem =
     MediaItem.Builder()
-        .setUri(url)
+        .setUri(
+            if (url.startsWith("/")) android.net.Uri.fromFile(java.io.File(url))
+            else android.net.Uri.parse(url)
+        )
         .setMediaId(song.key)
         .setMediaMetadata(
             MediaMetadata.Builder()
@@ -104,4 +111,4 @@ fun mediaItemFor(song: Song, url: String): MediaItem =
         )
         .build()
 
-val Player.isPlayingSafe: Boolean get() = playWhenReady && playbackState != Player.STATE_ENDED
+val Player.isPlayingSafe: Boolean get() = runCatching { playWhenReady && playbackState != Player.STATE_ENDED }.getOrDefault(false)

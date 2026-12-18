@@ -55,7 +55,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -436,8 +439,9 @@ fun ExploreScreen(state: AppState) {
         item {
             SectionHeader("排行榜") {
                 Text("全部榜单 ›", color = TextSecondary, fontSize = 14.sp,
-                    modifier = Modifier.clickable { state.showToplists = true }
-                        .padding(horizontal = 8.dp, vertical = 4.dp))
+                    modifier = Modifier.clip(RoundedCornerShape(50))
+                        .clickable { state.showToplists = true }
+                        .padding(horizontal = 14.dp, vertical = 10.dp))
             }
         }
         item {
@@ -912,6 +916,34 @@ fun SourcesScreen(state: AppState, onPickFile: () -> Unit) {
                         GlassButton("启用", onClick = { state.activateScript(info) })
                     }
                     GlassButton("删除", onClick = { state.deleteScript(info) })
+                }
+            }
+        }
+        item {
+            // Crash log visibility: after a mid-song crash the summary shows
+            // here so it can be screenshotted / copied for diagnosis.
+            LaunchedEffect(Unit) { state.refreshCrashLog() }
+            val summary = state.crashSummary
+            if (summary != null) {
+                val clipboard = LocalClipboardManager.current
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)
+                        .glass(corner = 22.dp, alpha = 0.14f)
+                        .padding(18.dp)
+                ) {
+                    Text("最近崩溃日志", fontWeight = FontWeight.SemiBold,
+                        fontSize = 16.sp, color = Color(0xFFFCA5A5))
+                    Spacer(Modifier.height(8.dp))
+                    Text(summary, fontSize = 11.sp, lineHeight = 15.sp,
+                        fontFamily = FontFamily.Monospace, color = TextSecondary)
+                    Spacer(Modifier.height(12.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        GlassButton("复制崩溃日志", onClick = {
+                            clipboard.setText(AnnotatedString(state.crashLogFull()))
+                            state.toast("已复制，粘贴发给开发者即可")
+                        })
+                        GlassButton("清除", onClick = { state.clearCrashLog() })
+                    }
                 }
             }
         }

@@ -127,13 +127,17 @@ class MainActivity : ComponentActivity() {
                 else -> SourcesScreen(state) { filePicker.launch(arrayOf("*/*")) }
             }
 
-            // collection pages stack
-            state.pageStack.lastOrNull()?.let { info ->
-                CollectionPage(state, info)
-            }
             if (state.showReport) ReportPage(state)
             if (state.showDownloads) DownloadsPage(state)
             if (state.showToplists) ToplistsPage(state)
+
+            // Collection detail must render LAST (topmost): opening a chart
+            // from ToplistsPage pushes onto pageStack while showToplists is
+            // still true, so rendering the detail first buried it under the
+            // chart list and taps looked like they did nothing.
+            state.pageStack.lastOrNull()?.let { info ->
+                CollectionPage(state, info)
+            }
 
             // floating glass dock: mini player + tab pill
             Column(
