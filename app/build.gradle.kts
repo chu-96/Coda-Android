@@ -12,8 +12,8 @@ android {
         applicationId = "app.coda.dual"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.1.0-dual"
+        versionCode = 11
+        versionName = "0.2.0-dual"
     }
 
     signingConfigs {
@@ -68,6 +68,7 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.animation:animation")
     implementation("androidx.palette:palette-ktx:1.0.0")
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")

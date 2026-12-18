@@ -1,109 +1,150 @@
 package app.coda.android
 
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.palette.graphics.Palette
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlin.math.abs
 
-private val coverCache = ConcurrentHashMap<String, Bitmap>()
+const val DIALEN_URL = "https://gcore.jsdelivr.net/gh/liuyunss/LX-source@master/dialen.js"
+
+private val BottomPad = PaddingValues(bottom = 196.dp)
+
+fun fmtCount(n: Long): String = when {
+    n >= 100_000_000 -> "%.1f亿".format(n / 100_000_000.0)
+    n >= 10_000 -> "%.1f万".format(n / 10_000.0)
+    n > 0 -> n.toString()
+    else -> ""
+}
+
+// ---------- shared pieces ----------
 
 @Composable
-fun rememberCover(url: String): Bitmap? {
-    val state by produceState<Bitmap?>(initialValue = coverCache[url], url) {
-        if (url.isEmpty()) { value = null; return@produceState }
-        coverCache[url]?.let { value = it; return@produceState }
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                val bytes = Http.request(url, timeoutMs = 10000).bytes
-                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                if (bmp != null) {
-                    val scaled = if (bmp.width > 600) {
-                        Bitmap.createScaledBitmap(bmp, 600, 600 * bmp.height / bmp.width, true)
-                    } else bmp
-                    coverCache[url] = scaled
-                    scaled
-                } else null
-            }.getOrNull()
+fun PlayingBars(modifier: Modifier = Modifier, color: Color = Color.White) {
+    val transition = rememberInfiniteTransition(label = "bars")
+    val t by transition.animateFloat(
+        0f, 1f,
+        infiniteRepeatable(tween(700, easing = LinearEasing), RepeatMode.Reverse),
+        label = "barsT",
+    )
+    Canvas(modifier.size(width = 16.dp, height = 14.dp)) {
+        val heights = listOf(0.45f + 0.5f * t, 0.95f - 0.55f * t, 0.6f + 0.35f * (1f - t))
+        heights.forEachIndexed { i, hf ->
+            val bw = size.width * 0.2f
+            val x = i * size.width * 0.38f
+            val hgt = size.height * hf
+            drawRoundRect(
+                color, Offset(x, size.height - hgt), Size(bw, hgt),
+                CornerRadius(bw / 2),
+            )
         }
     }
-    return state
 }
 
 @Composable
-fun Cover(url: String, size: Int, corner: Int = 8) {
-    val bmp = rememberCover(url)
+fun GlassChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
     Box(
-        Modifier.size(size.dp).clip(RoundedCornerShape(corner.dp))
-            .background(Color(0xFF2A2A33)),
+        Modifier
+            .then(
+                if (selected) Modifier.clip(RoundedCornerShape(50)).background(Color.White)
+                else Modifier.glass(corner = 50.dp, alpha = 0.08f, elevation = 4.dp)
+            )
+            .clickable(interaction, indication = null) { onClick() }
+            .padding(horizontal = 16.dp, vertical = 9.dp),
+    ) {
+        Text(
+            label, fontSize = 14.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) Color(0xFF101014) else TextPrimary,
+        )
+    }
+}
+
+@Composable
+fun GlassButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    primary: Boolean = false,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        modifier
+            .then(
+                if (primary) Modifier.clip(RoundedCornerShape(50))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF7DD3FC), Color(0xFFA78BFA), Color(0xFFF0ABFC))
+                        )
+                    )
+                else Modifier.glass(corner = 50.dp, alpha = 0.12f, elevation = 6.dp)
+            )
+            .clickable(interaction, indication = null) { onClick() }
+            .padding(horizontal = 20.dp, vertical = 13.dp),
         contentAlignment = Alignment.Center,
     ) {
-        if (bmp != null) {
-            Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        } else {
-            Text("♪", color = Color.White.copy(alpha = 0.6f), fontSize = (size / 2).sp)
-        }
+        Text(label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
     }
 }
 
@@ -112,140 +153,542 @@ fun SongRow(
     song: Song,
     state: AppState,
     isCurrent: Boolean = false,
+    index: Int? = null,
     onClick: () -> Unit,
 ) {
+    var showMenu by remember { mutableStateOf(false) }
+    val interaction = remember { MutableInteractionSource() }
     Row(
-        Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 16.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth()
+            .clickable(interaction, indication = null) { onClick() }
+            .padding(horizontal = 20.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Cover(song.img, 52)
-        Spacer(Modifier.width(12.dp))
+        if (index != null) {
+            Box(Modifier.width(30.dp), contentAlignment = Alignment.Center) {
+                if (isCurrent && state.isPlaying) PlayingBars()
+                else Text(
+                    "${index + 1}", fontSize = 14.sp,
+                    color = if (isCurrent) TextPrimary else TextTertiary,
+                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                )
+            }
+        }
+        Box {
+            Cover(song.img, 54.dp, 12.dp)
+            if (isCurrent && index == null) {
+                Box(
+                    Modifier.size(54.dp).clip(RoundedCornerShape(12.dp))
+                        .background(Color.Black.copy(alpha = 0.35f)),
+                    contentAlignment = Alignment.Center,
+                ) { if (state.isPlaying) PlayingBars() }
+            }
+        }
+        Spacer(Modifier.width(13.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                song.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                color = if (isCurrent) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onBackground,
+                song.name, style = CodaType.SongName, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = TextPrimary,
+                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
             )
+            Spacer(Modifier.height(2.dp))
             Text(
-                listOf(song.singer, song.albumName).filter { it.isNotEmpty() }.joinToString(" · "),
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                listOf(song.singer, song.albumName).filter { it.isNotEmpty() }
+                    .joinToString(" · "),
+                style = CodaType.Caption, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = TextSecondary,
             )
+        }
+        if (state.isDownloaded(song)) {
+            Text("↓", color = TextTertiary, fontSize = 13.sp)
+            Spacer(Modifier.width(6.dp))
         }
         if (song.interval.isNotEmpty()) {
-            Text(song.interval, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(song.interval, style = CodaType.Caption, color = TextTertiary)
+            Spacer(Modifier.width(4.dp))
         }
-        TextButton(onClick = { state.toggleFavorite(song) }) {
-            Text(if (state.isFavorite(song)) "♥" else "♡", fontSize = 18.sp)
-        }
-        TextButton(onClick = { state.addToQueue(song) }) { Text("＋", fontSize = 18.sp) }
+        GlassIconButton(
+            if (state.isFavorite(song)) IconKind.HeartFilled else IconKind.Heart,
+            onClick = { state.toggleFavorite(song) },
+            size = 36.dp, iconSize = 17.dp,
+            tint = if (state.isFavorite(song)) Color(0xFFFF6B8A) else TextSecondary,
+        )
+        Spacer(Modifier.width(6.dp))
+        GlassIconButton(
+            IconKind.Plus, onClick = { showMenu = true },
+            size = 36.dp, iconSize = 16.dp, tint = TextSecondary,
+        )
+    }
+    if (showMenu) {
+        SongMenuDialog(song, state) { showMenu = false }
     }
 }
 
 @Composable
-fun SearchScreen(state: AppState) {
-    Column(Modifier.fillMaxSize()) {
-        Text(
-            "Coda", fontSize = 32.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(start = 16.dp, top = 16.dp),
-        )
-        Text(
-            "好的音乐，没有围墙", style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 16.dp, bottom = 12.dp),
-        )
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
+fun SongMenuDialog(song: Song, state: AppState, onDismiss: () -> Unit) {
+    var showPlaylists by remember { mutableStateOf(false) }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 24.dp).glass(corner = 28.dp, alpha = 0.16f).padding(20.dp)
         ) {
-            OutlinedTextField(
-                value = state.keyword,
-                onValueChange = { state.keyword = it },
-                placeholder = { Text("搜歌曲 / 歌手") },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { state.search() }),
-            )
-            Spacer(Modifier.width(8.dp))
-            Button(onClick = { state.search() }) { Text("搜索") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Cover(song.img, 52.dp, 12.dp)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(song.name, style = CodaType.SongName, color = TextPrimary,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(song.singer, style = CodaType.Caption, color = TextSecondary,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            @Composable
+            fun item(label: String, action: () -> Unit) {
+                Box(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                        .clickable { action() }
+                        .padding(horizontal = 12.dp, vertical = 13.dp)
+                ) { Text(label, fontSize = 16.sp, color = TextPrimary) }
+            }
+            if (!showPlaylists) {
+                item("下一首播放") {
+                    val idx = state.queueIndex
+                    state.queue.removeAll { it.key == song.key }
+                    state.queue.add((idx + 1).coerceIn(0, state.queue.size), song)
+                    state.toast("已设为下一首"); onDismiss()
+                }
+                item("加入播放队列") { state.addToQueue(song); onDismiss() }
+                item(if (state.isFavorite(song)) "取消收藏" else "收藏到喜欢") {
+                    state.toggleFavorite(song); onDismiss()
+                }
+                item("加入我的歌单…") { showPlaylists = true }
+                item(if (state.isDownloaded(song)) "已下载（离线可播）" else "下载离线听") {
+                    state.downloadSong(song); onDismiss()
+                }
+                item("查看专辑") { onDismiss(); state.openAlbumOf(song) }
+                item("查看歌手") { onDismiss(); state.openArtistOf(song) }
+            } else {
+                Text("加入歌单", style = CodaType.Section, color = TextPrimary,
+                    modifier = Modifier.padding(12.dp))
+                state.localPlaylists.forEach { pl ->
+                    item("${pl.name}（${pl.songs.size} 首）") {
+                        state.addToLocalPlaylist(pl, song); onDismiss()
+                    }
+                }
+                item("＋ 新建歌单并加入") {
+                    val pl = state.createLocalPlaylist("")
+                    state.addToLocalPlaylist(pl, song); onDismiss()
+                }
+            }
         }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for ((id, label) in MusicApi.platforms) {
-                FilterChip(
-                    selected = state.platform == id,
-                    onClick = {
-                        state.platform = id
-                        if (state.keyword.isNotBlank()) state.search()
-                    },
-                    label = { Text(label) },
+    }
+}
+
+@Composable
+fun CollectionCard(
+    info: CollectionInfo,
+    width: androidx.compose.ui.unit.Dp = 148.dp,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Column(
+        Modifier.width(width).clickable(interaction, indication = null) { onClick() }
+    ) {
+        Box {
+            Cover(info.cover, width, 18.dp)
+            if (info.playCount > 0) {
+                Box(
+                    Modifier.align(Alignment.BottomStart).padding(8.dp)
+                        .glass(corner = 50.dp, alpha = 0.22f, elevation = 2.dp)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text("▶ ${fmtCount(info.playCount)}", fontSize = 11.sp, color = Color.White)
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(info.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = TextPrimary,
+            maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 18.sp)
+        if (info.subtitle.isNotEmpty()) {
+            Text(info.subtitle, style = CodaType.Caption, color = TextSecondary,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** Cover Flow: horizontal covers with 3D rotation + reflection feel. */
+@Composable
+fun CoverFlow(items: List<CollectionInfo>, state: AppState, onItemClick: ((CollectionInfo) -> Unit)? = null) {
+    if (items.isEmpty()) return
+    val listState = rememberLazyListState()
+    val density = LocalDensity.current
+    LazyRow(
+        state = listState,
+        contentPadding = PaddingValues(horizontal = 90.dp),
+        horizontalArrangement = Arrangement.spacedBy((-26).dp),
+        modifier = Modifier.fillMaxWidth().height(252.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        itemsIndexed(items, key = { _, it -> it.key }) { index, info ->
+            val layout = listState.layoutInfo
+            val itemInfo = layout.visibleItemsInfo.firstOrNull { it.index == index }
+            val viewportCenter = (layout.viewportStartOffset + layout.viewportEndOffset) / 2f
+            val itemCenter = itemInfo?.let { it.offset + it.size / 2f } ?: viewportCenter
+            val frac = if (layout.viewportEndOffset > 0)
+                ((itemCenter - viewportCenter) / layout.viewportEndOffset).coerceIn(-1f, 1f)
+            else 0f
+            val interaction = remember { MutableInteractionSource() }
+            Column(
+                Modifier.width(176.dp)
+                    .graphicsLayer {
+                        rotationY = -frac * 52f
+                        scaleX = 1f - abs(frac) * 0.16f
+                        scaleY = 1f - abs(frac) * 0.16f
+                        cameraDistance = 14f * density.density
+                        alpha = 1f - abs(frac) * 0.35f
+                    }
+                    .clickable(interaction, indication = null) { onItemClick?.invoke(info) ?: state.openCollection(info) },
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Cover(info.cover, 176.dp, 16.dp)
+                // reflection
+                Box(
+                    Modifier.width(176.dp).height(34.dp).clip(RectangleShape)
+                ) {
+                    Box(Modifier.graphicsLayer(scaleY = -1f, alpha = 0.22f)) {
+                        Cover(info.cover, 176.dp, 16.dp)
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    info.name, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                    color = TextPrimary.copy(alpha = 1f - abs(frac) * 0.5f),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 8.dp),
                 )
             }
         }
-        if (!state.lxReady) {
-            Card(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+    }
+}
+
+@Composable
+fun ScreenHeader(title: String, subtitle: String = "") {
+    Column(Modifier.statusBarsPadding().padding(start = 20.dp, end = 20.dp, top = 18.dp)) {
+        Text(title, style = CodaType.LargeTitle, color = TextPrimary)
+        if (subtitle.isNotEmpty()) {
+            Spacer(Modifier.height(3.dp))
+            Text(subtitle, fontSize = 15.sp, color = TextSecondary)
+        }
+    }
+}
+
+// ---------- explore ----------
+
+@Composable
+fun ExploreScreen(state: AppState) {
+    LaunchedEffect(Unit) { if (state.recommended.isEmpty()) state.loadExplore() }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = BottomPad) {
+        item { ScreenHeader("推荐", "好的音乐，没有围墙") }
+        if (state.exploreLoading && state.recommended.isEmpty()) {
+            item {
+                Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Color.White)
+                }
+            }
+        }
+        if (state.recommended.isNotEmpty()) {
+            item { SectionHeader("为你推荐") }
+            item { CoverFlow(state.recommended, state) }
+        }
+        if (state.newSongs.isNotEmpty()) {
+            item { SectionHeader("新歌速递") }
+            item {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    items(state.newSongs.take(12), key = { it.key }) { song ->
+                        val interaction = remember { MutableInteractionSource() }
+                        Column(
+                            Modifier.width(128.dp)
+                                .clickable(interaction, indication = null) {
+                                    state.playFromList(state.newSongs.toList(),
+                                        state.newSongs.indexOf(song))
+                                }
+                        ) {
+                            Cover(song.img, 128.dp, 16.dp)
+                            Spacer(Modifier.height(7.dp))
+                            Text(song.name, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                                color = TextPrimary, maxLines = 1,
+                                overflow = TextOverflow.Ellipsis)
+                            Text(song.singer, style = CodaType.Caption, color = TextSecondary,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+        item { SectionHeader("探索歌单") }
+        item {
+            Row(
+                Modifier.horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(Modifier.padding(12.dp)) {
-                    Text("还没导入音源：网易云可直接听，QQ/酷我/酷狗需要 LX 音源取链。")
-                    Spacer(Modifier.height(8.dp))
-                    Button(onClick = { state.importScriptUrl(DIALEN_URL) }) {
-                        Text("一键导入 Dialen 音源")
+                ExploreApi.categories.forEach { cat ->
+                    GlassChip(cat, state.exploreCategory == cat) { state.loadCategory(cat) }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+        val rows = state.categoryPlaylists.chunked(2)
+        items(rows, key = { it.first().key }) { row ->
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                row.forEach { info ->
+                    Box(Modifier.weight(1f)) {
+                        CollectionCard(info, width = 170.dp) { state.openCollection(info) }
+                    }
+                }
+                if (row.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+        if (!state.lxReady) {
+            item {
+                Column(
+                    Modifier.padding(20.dp).glass(corner = 24.dp, alpha = 0.12f).padding(18.dp)
+                ) {
+                    Text("导入音源，解锁全部平台", style = CodaType.Section, color = TextPrimary)
+                    Spacer(Modifier.height(6.dp))
+                    Text("网易云可直接听；QQ / 酷我 / 酷狗需要 LX 音源取链。",
+                        color = TextSecondary, fontSize = 14.sp, lineHeight = 20.sp)
+                    Spacer(Modifier.height(14.dp))
+                    GlassButton("一键导入 Dialen 音源", primary = true,
+                        onClick = { state.importScriptUrl(DIALEN_URL) })
+                }
+            }
+        }
+    }
+}
+
+// ---------- search ----------
+
+@Composable
+fun SearchScreen(state: AppState) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = BottomPad) {
+        item { ScreenHeader("搜索") }
+        item {
+            Column(Modifier.padding(horizontal = 20.dp)) {
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    Modifier.fillMaxWidth().glass(corner = 50.dp, alpha = 0.13f)
+                        .padding(horizontal = 18.dp, vertical = 15.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlassIcon(IconKind.Search, Modifier.size(19.dp), TextSecondary)
+                    Spacer(Modifier.width(10.dp))
+                    Box(Modifier.weight(1f)) {
+                        if (state.keyword.isEmpty()) {
+                            Text("歌曲、歌手、专辑、歌单", color = TextTertiary, fontSize = 16.sp)
+                        }
+                        BasicTextField(
+                            value = state.keyword,
+                            onValueChange = { state.keyword = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = TextPrimary, fontSize = 16.sp),
+                            cursorBrush = SolidColor(Color.White),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { state.search() }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (state.keyword.isNotEmpty()) {
+                        GlassIconButton(IconKind.Close, onClick = {
+                            state.keyword = ""; state.results.clear(); state.aggregate = null
+                        }, size = 30.dp, iconSize = 14.dp, tint = TextSecondary)
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((id, label) in MusicApi.platforms) {
+                        GlassChip(label, state.platform == id) {
+                            state.platform = id
+                            if (state.keyword.isNotBlank()) state.search()
+                        }
                     }
                 }
             }
         }
         if (state.searching) {
-            Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+            item {
+                Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = Color.White)
+                }
             }
         }
-        LazyColumn(Modifier.weight(1f)) {
-            if (state.results.isEmpty() && state.recent.isNotEmpty()) {
-                item {
-                    Text("最近播放", fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(16.dp))
-                }
-                items(state.recent.take(20), key = { "r" + it.key }) { song ->
-                    SongRow(song, state, state.current?.key == song.key) {
-                        state.playFromList(state.recent.toList(), state.recent.indexOf(song))
+        val agg = state.aggregate
+        if (agg != null && agg.artists.isNotEmpty()) {
+            item { SectionHeader("歌手") }
+            item {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    items(agg.artists, key = { it.key }) { artist ->
+                        val interaction = remember { MutableInteractionSource() }
+                        Column(
+                            Modifier.width(92.dp)
+                                .clickable(interaction, indication = null) {
+                                    state.openCollection(artist)
+                                },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Cover(artist.cover, 92.dp, 46.dp)
+                            Spacer(Modifier.height(7.dp))
+                            Text(artist.name, fontSize = 13.sp, color = TextPrimary,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }
+        }
+        if (agg != null && agg.albums.isNotEmpty()) {
+            item { SectionHeader("专辑") }
+            item {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    items(agg.albums, key = { it.key }) { album ->
+                        CollectionCard(album, 132.dp) { state.openCollection(album) }
+                    }
+                }
+            }
+        }
+        if (agg != null && agg.playlists.isNotEmpty()) {
+            item { SectionHeader("歌单") }
+            item {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    items(agg.playlists, key = { it.key }) { pl ->
+                        CollectionCard(pl, 132.dp) { state.openCollection(pl) }
+                    }
+                }
+            }
+        }
+        if (state.results.isNotEmpty()) {
+            item { SectionHeader("歌曲") }
             itemsIndexed(state.results, key = { _, s -> s.key }) { index, song ->
                 SongRow(song, state, state.current?.key == song.key) {
                     state.playFromList(state.results.toList(), index)
                 }
             }
-            if (state.results.isNotEmpty()) {
-                item {
-                    Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                        OutlinedButton(onClick = {
-                            state.searchPage += 1
-                            state.search(resetPage = false)
-                        }) { Text("加载更多") }
+            item {
+                Box(Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
+                    GlassButton("加载更多", onClick = {
+                        state.searchPage += 1
+                        state.search(resetPage = false)
+                    })
+                }
+            }
+        } else if (!state.searching && state.recent.isNotEmpty()) {
+            item { SectionHeader("最近播放") }
+            item { CoverFlow(
+                state.recent.take(10).map {
+                    CollectionInfo(it.songmid, "song", it.name, it.img, it.singer,
+                        source = it.source)
+                }, state) { info ->
+                    val idx = state.recent.indexOfFirst {
+                        it.songmid == info.id && it.source == info.source
                     }
+                    if (idx >= 0) state.playFromList(state.recent.toList(), idx)
+                } }
+            itemsIndexed(state.recent.take(20), key = { _, s -> "r" + s.key }) { index, song ->
+                SongRow(song, state, state.current?.key == song.key) {
+                    state.playFromList(state.recent.toList(), index)
                 }
             }
         }
     }
 }
 
+// ---------- library ----------
+
 @Composable
 fun LibraryScreen(state: AppState) {
-    LazyColumn(Modifier.fillMaxSize()) {
+    var showCreate by remember { mutableStateOf(false) }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = BottomPad) {
+        item { ScreenHeader("资料库") }
         item {
-            Text("资料库", fontSize = 28.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(16.dp))
+            Spacer(Modifier.height(16.dp))
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                @Composable
+                fun stat(modifier: Modifier, label: String, value: String, action: () -> Unit) {
+                    val interaction = remember { MutableInteractionSource() }
+                    Column(
+                        modifier.glass(corner = 22.dp, alpha = 0.11f)
+                            .clickable(interaction, indication = null) { action() }
+                            .padding(16.dp)
+                    ) {
+                        Text(value, fontSize = 24.sp, fontWeight = FontWeight.Bold,
+                            color = TextPrimary)
+                        Spacer(Modifier.height(2.dp))
+                        Text(label, style = CodaType.Caption, color = TextSecondary)
+                    }
+                }
+                stat(Modifier.weight(1f), "喜欢", "${state.favorites.size}") {}
+                stat(Modifier.weight(1f), "下载", "${state.downloads.size}") { state.showDownloads = true }
+                stat(Modifier.weight(1f), "听歌报告", "${state.records.size} 首") { state.showReport = true }
+            }
         }
-        item { SectionTitle("收藏 (${state.favorites.size})") }
+        item {
+            SectionHeader("我的歌单") {
+                GlassButton("＋ 新建", onClick = { showCreate = true })
+            }
+        }
+        if (state.localPlaylists.isEmpty()) {
+            item { EmptyHint("点歌曲右边的 ＋，把歌加入你的歌单") }
+        } else {
+            item {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    items(state.localPlaylists, key = { it.id }) { pl ->
+                        CollectionCard(
+                            CollectionInfo(pl.id, "local", pl.name, pl.cover,
+                                "${pl.songs.size} 首", trackCount = pl.songs.size),
+                            132.dp,
+                        ) {
+                            state.openCollection(CollectionInfo(
+                                pl.id, "local", pl.name, pl.cover, "${pl.songs.size} 首"))
+                        }
+                    }
+                }
+            }
+        }
+        if (state.savedCollections.isNotEmpty()) {
+            item { SectionHeader("收藏的歌单与专辑") }
+            item {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    items(state.savedCollections, key = { it.key }) { info ->
+                        CollectionCard(info, 132.dp) { state.openCollection(info) }
+                    }
+                }
+            }
+        }
+        item { SectionHeader("喜欢的音乐") }
         if (state.favorites.isEmpty()) item { EmptyHint("点歌曲右边的 ♡ 收藏") }
         itemsIndexed(state.favorites, key = { _, s -> "f" + s.key }) { index, song ->
             SongRow(song, state, state.current?.key == song.key) {
@@ -253,10 +696,11 @@ fun LibraryScreen(state: AppState) {
             }
         }
         item {
-            Row(Modifier.fillMaxWidth().padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { SectionTitle("最近播放 (${state.recent.size})") }
+            SectionHeader("最近播放") {
                 if (state.recent.isNotEmpty()) {
-                    TextButton(onClick = { state.clearRecent() }) { Text("清空") }
+                    Text("清空", color = TextSecondary, fontSize = 14.sp,
+                        modifier = Modifier.clickable { state.clearRecent() }
+                            .padding(8.dp))
                 }
             }
         }
@@ -266,371 +710,225 @@ fun LibraryScreen(state: AppState) {
                 state.playFromList(state.recent.toList(), index)
             }
         }
-        item { SectionTitle("播放队列 (${state.queue.size})") }
+        item { SectionHeader("播放队列") }
         if (state.queue.isEmpty()) item { EmptyHint("队列是空的") }
         itemsIndexed(state.queue, key = { i, s -> "q$i" + s.key }) { index, song ->
-            SongRow(song, state, index == state.queueIndex) { state.playAt(index) }
+            SongRow(song, state, index == state.queueIndex, index = index) {
+                state.playAt(index)
+            }
         }
-        item { Spacer(Modifier.height(24.dp)) }
+    }
+    if (showCreate) {
+        var name by remember { mutableStateOf("") }
+        Dialog(onDismissRequest = { showCreate = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp).glass(corner = 28.dp, alpha = 0.16f).padding(22.dp)) {
+                Text("新建歌单", style = CodaType.Title, color = TextPrimary)
+                Spacer(Modifier.height(16.dp))
+                Box(
+                    Modifier.fillMaxWidth().glass(corner = 16.dp, alpha = 0.10f)
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                ) {
+                    if (name.isEmpty()) Text("歌单名称", color = TextTertiary, fontSize = 16.sp)
+                    BasicTextField(
+                        value = name, onValueChange = { name = it }, singleLine = true,
+                        textStyle = TextStyle(color = TextPrimary, fontSize = 16.sp),
+                        cursorBrush = SolidColor(Color.White),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Spacer(Modifier.height(18.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassButton("取消", onClick = { showCreate = false },
+                        modifier = Modifier.weight(1f))
+                    GlassButton("创建", primary = true, onClick = {
+                        state.createLocalPlaylist(name); showCreate = false
+                    }, modifier = Modifier.weight(1f))
+                }
+            }
+        }
     }
 }
 
 @Composable
-fun SectionTitle(text: String) {
-    Text(text, fontWeight = FontWeight.Bold, fontSize = 18.sp,
-        modifier = Modifier.padding(start = 16.dp, top = 20.dp, bottom = 4.dp))
-}
-
-@Composable
 fun EmptyHint(text: String) {
-    Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+    Text(text, color = TextSecondary, fontSize = 14.sp,
+        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp))
 }
 
-const val DIALEN_URL = "https://gcore.jsdelivr.net/gh/liuyunss/LX-source@master/dialen.js"
+// ---------- sources ----------
 
 @Composable
 fun SourcesScreen(state: AppState, onPickFile: () -> Unit) {
     var urlInput by remember { mutableStateOf("") }
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = BottomPad) {
+        item { ScreenHeader("音源", state.lxStatus) }
         item {
-            Column(Modifier.padding(16.dp)) {
-                Text("音源", fontSize = 28.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(4.dp))
-                Text(state.lxStatus, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(16.dp))
-                Text("音质", fontWeight = FontWeight.Bold)
-                Row(
-                    Modifier.padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    for (q in listOf("128k", "320k", "flac", "flac24bit")) {
-                        FilterChip(
-                            selected = state.quality == q,
-                            onClick = { state.updateQuality(q) },
-                            label = { Text(q) },
-                        )
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = { state.importScriptUrl(DIALEN_URL) },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("一键导入 Dialen 音源（网易/QQ/酷狗等）") }
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = urlInput, onValueChange = { urlInput = it },
-                    placeholder = { Text("LX 音源 .js 链接") },
-                    singleLine = true, modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(8.dp))
+            Column(Modifier.padding(horizontal = 20.dp)) {
+                Spacer(Modifier.height(18.dp))
+                Text("音质", style = CodaType.Section, color = TextPrimary)
+                Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { state.importScriptUrl(urlInput.trim()) }) {
-                        Text("从链接导入")
+                    for (q in listOf("128k", "320k", "flac", "flac24bit")) {
+                        GlassChip(q, state.quality == q) { state.updateQuality(q) }
                     }
-                    OutlinedButton(onClick = onPickFile) { Text("从文件导入") }
                 }
-                Spacer(Modifier.height(16.dp))
-                Text("已导入 (${state.scripts.size})", fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(26.dp))
+                Text("AutoMix 交叉淡化", style = CodaType.Section, color = TextPrimary)
+                Spacer(Modifier.height(6.dp))
+                Text("歌曲结尾自动淡出并衔接下一首。", color = TextSecondary, fontSize = 14.sp)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for ((sec, label) in listOf(0 to "关闭", 3 to "3 秒", 5 to "5 秒", 8 to "8 秒")) {
+                        GlassChip(label, state.crossfadeSec == sec) { state.setCrossfade(sec) }
+                    }
+                }
+                Spacer(Modifier.height(26.dp))
+                Text("插件音源", style = CodaType.Section, color = TextPrimary)
+                Spacer(Modifier.height(12.dp))
+                GlassButton("一键导入 Dialen 音源", primary = true,
+                    onClick = { state.importScriptUrl(DIALEN_URL) },
+                    modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(12.dp))
+                Box(
+                    Modifier.fillMaxWidth().glass(corner = 50.dp, alpha = 0.10f)
+                        .padding(horizontal = 18.dp, vertical = 15.dp)
+                ) {
+                    if (urlInput.isEmpty()) {
+                        Text("LX 音源 .js 链接", color = TextTertiary, fontSize = 15.sp)
+                    }
+                    BasicTextField(
+                        value = urlInput, onValueChange = { urlInput = it },
+                        singleLine = true,
+                        textStyle = TextStyle(color = TextPrimary, fontSize = 15.sp),
+                        cursorBrush = SolidColor(Color.White),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassButton("从链接导入",
+                        onClick = { state.importScriptUrl(urlInput.trim()) },
+                        modifier = Modifier.weight(1f))
+                    GlassButton("从文件导入", onClick = onPickFile,
+                        modifier = Modifier.weight(1f))
+                }
             }
         }
+        item { SectionHeader("已导入 (${state.scripts.size})") }
         items(state.scripts, key = { it.id }) { info ->
             val active = info.id == state.activeScriptId && state.lxReady
-            Card(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (active) MaterialTheme.colorScheme.primaryContainer
-                    else MaterialTheme.colorScheme.surfaceVariant
-                ),
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)
+                    .glass(corner = 22.dp, alpha = if (active) 0.18f else 0.09f)
+                    .padding(18.dp)
             ) {
-                Column(Modifier.padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         info.name + if (info.version.isNotEmpty()) "  v${info.version}" else "",
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold, fontSize = 16.sp,
+                        color = TextPrimary, modifier = Modifier.weight(1f),
                     )
-                    if (info.description.isNotEmpty()) {
-                        Text(info.description, style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (active) {
+                        Box(
+                            Modifier.clip(RoundedCornerShape(50))
+                                .background(Color(0xFF34D399).copy(alpha = 0.25f))
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) { Text("使用中", fontSize = 12.sp, color = Color(0xFF6EE7B7)) }
                     }
-                    val srcNames = remember(info.sourcesJson) {
-                        runCatching {
-                            org.json.JSONObject(info.sourcesJson).keys().asSequence()
-                                .joinToString(" / ")
-                        }.getOrDefault("")
+                }
+                if (info.description.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(info.description, style = CodaType.Caption, color = TextSecondary,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                val srcNames = remember(info.sourcesJson) {
+                    runCatching {
+                        org.json.JSONObject(info.sourcesJson).keys().asSequence()
+                            .joinToString(" / ")
+                    }.getOrDefault("")
+                }
+                if (srcNames.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("支持平台：$srcNames", style = CodaType.Caption, color = TextTertiary)
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (!active) {
+                        GlassButton("启用", onClick = { state.activateScript(info) })
                     }
-                    if (srcNames.isNotEmpty()) {
-                        Text("支持平台：$srcNames", style = MaterialTheme.typography.bodySmall)
-                    }
-                    Row {
-                        if (!active) {
-                            TextButton(onClick = { state.activateScript(info) }) { Text("启用") }
-                        } else {
-                            Text("使用中", Modifier.padding(8.dp),
-                                color = MaterialTheme.colorScheme.primary)
-                        }
-                        TextButton(onClick = { state.deleteScript(info) }) { Text("删除") }
-                    }
+                    GlassButton("删除", onClick = { state.deleteScript(info) })
                 }
             }
         }
         item {
             Text(
                 "兼容 LX Music 自定义音源脚本协议。音源只负责取播放链接，搜索由 App 内置平台接口完成。VIP 歌曲能否播放取决于音源与你的账号权益。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(16.dp),
+                style = CodaType.Caption, color = TextTertiary, lineHeight = 19.sp,
+                modifier = Modifier.padding(20.dp),
             )
         }
     }
 }
+
+// ---------- floating mini player ----------
 
 @Composable
 fun MiniPlayer(state: AppState) {
     val song = state.current ?: return
     val progress = if (state.durationMs > 0)
         state.positionMs.toFloat() / state.durationMs else 0f
-    Column(
-        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)
-            .clickable { state.showNowPlaying = true }
+    val interaction = remember { MutableInteractionSource() }
+    Box(
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp)
+            .glass(corner = 26.dp, alpha = 0.16f, borderAlpha = 0.30f, elevation = 18.dp)
+            .clickable(interaction, indication = null) { state.showNowPlaying = true }
     ) {
-        Box(Modifier.fillMaxWidth().height(2.dp).background(Color.White.copy(alpha = 0.15f))) {
-            Box(
-                Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).height(2.dp)
-                    .background(MaterialTheme.colorScheme.primary)
-            )
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Cover(song.img, 44)
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(song.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    fontWeight = FontWeight.Medium)
-                Text(song.singer, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (state.busy) CircularProgressIndicator(Modifier.size(22.dp))
-            TextButton(onClick = { state.togglePlay() }) {
-                Text(if (state.isPlaying) "⏸" else "▶", fontSize = 22.sp)
-            }
-            TextButton(onClick = { state.next() }) { Text("⏭", fontSize = 20.sp) }
-        }
-    }
-}
-
-fun fmtTime(ms: Long): String {
-    val s = (ms / 1000).coerceAtLeast(0)
-    return "%d:%02d".format(s / 60, s % 60)
-}
-
-@Composable
-fun NowPlayingScreen(state: AppState) {
-    val song = state.current
-    var showLyrics by remember { mutableStateOf(false) }
-    var showQueue by remember { mutableStateOf(false) }
-    val cover = rememberCover(song?.img ?: "")
-    val paletteColors by produceState(
-        initialValue = listOf(Color(0xFF1B2A4A), Color(0xFF101014), Color(0xFF2A1B3A)),
-        cover,
-    ) {
-        value = withContext(Dispatchers.Default) {
-            if (cover == null) listOf(Color(0xFF1B2A4A), Color(0xFF101014), Color(0xFF2A1B3A))
-            else {
-                val p = Palette.from(cover).generate()
-                listOf(
-                    Color(p.getVibrantColor(0xFF1B2A4A.toInt())),
-                    Color(p.getDarkVibrantColor(0xFF101014.toInt())),
-                    Color(p.getMutedColor(0xFF2A1B3A.toInt())),
-                )
-            }
-        }
-    }
-    val transition = rememberInfiniteTransition(label = "flow")
-    val shift by transition.animateFloat(
-        initialValue = 0f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(12000, easing = LinearEasing), RepeatMode.Reverse),
-        label = "shift",
-    )
-    val brush = Brush.linearGradient(
-        colors = paletteColors,
-        start = Offset(shift * 600f, 0f),
-        end = Offset(600f - shift * 600f, 1200f),
-    )
-
-    Column(
-        Modifier.fillMaxSize().background(brush).padding(20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { state.showNowPlaying = false }) {
-                Text("⌄", fontSize = 26.sp, color = Color.White)
-            }
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = { showQueue = !showQueue; showLyrics = false }) {
-                Text("队列", color = Color.White)
-            }
-            TextButton(onClick = { showLyrics = !showLyrics; showQueue = false }) {
-                Text("歌词", color = Color.White)
-            }
-        }
-        if (song == null) {
-            Spacer(Modifier.height(80.dp))
-            Text("还没有在播放", color = Color.White)
-            return@Column
-        }
-        when {
-            showQueue -> {
-                LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                    itemsIndexed(state.queue, key = { i, s -> "nq$i" + s.key }) { index, s ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable { state.playAt(index) }
-                                .padding(vertical = 10.dp, horizontal = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                if (index == state.queueIndex) "▶ " else "",
-                                color = Color.White,
-                            )
-                            Column(Modifier.weight(1f)) {
-                                Text(s.name, color = Color.White, maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    fontWeight = if (index == state.queueIndex)
-                                        FontWeight.Bold else FontWeight.Normal)
-                                Text(s.singer, color = Color.White.copy(alpha = 0.7f),
-                                    style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                            }
-                        }
-                    }
-                }
-            }
-            showLyrics -> {
-                LyricsView(state, Modifier.weight(1f))
-            }
-            else -> {
-                Spacer(Modifier.height(24.dp))
-                Box(
-                    Modifier.size(300.dp).clip(RoundedCornerShape(16.dp))
-                        .background(Color.Black.copy(alpha = 0.3f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (cover != null) {
-                        Image(cover.asImageBitmap(), null, Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop)
-                    } else Text("♪", fontSize = 80.sp, color = Color.White.copy(alpha = 0.6f))
-                }
-                Spacer(Modifier.weight(1f))
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        Text(song.name, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-        Text(song.singer, color = Color.White.copy(alpha = 0.75f), maxLines = 1,
-            overflow = TextOverflow.Ellipsis)
-        Spacer(Modifier.height(12.dp))
-        var scrubbing by remember(song.key) { mutableStateOf<Float?>(null) }
-        val progress = scrubbing ?: if (state.durationMs > 0)
-            state.positionMs.toFloat() / state.durationMs else 0f
-        Slider(
-            value = progress.coerceIn(0f, 1f),
-            onValueChange = { scrubbing = it },
-            onValueChangeFinished = {
-                scrubbing?.let { state.seekTo((it * state.durationMs).toLong()) }
-                scrubbing = null
-            },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Row(Modifier.fillMaxWidth()) {
-            Text(fmtTime(state.positionMs), color = Color.White.copy(alpha = 0.8f),
-                style = MaterialTheme.typography.bodySmall)
-            Spacer(Modifier.weight(1f))
-            Text(fmtTime(state.durationMs), color = Color.White.copy(alpha = 0.8f),
-                style = MaterialTheme.typography.bodySmall)
-        }
-        Row(
-            Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(onClick = { state.shuffle = !state.shuffle }) {
-                Text("🔀", fontSize = 18.sp,
-                    color = if (state.shuffle) Color.Yellow else Color.White.copy(alpha = 0.6f))
-            }
-            TextButton(onClick = { state.previous() }) {
-                Text("⏮", fontSize = 28.sp, color = Color.White)
-            }
-            Box(
-                Modifier.size(72.dp).clip(CircleShape).background(Color.White)
-                    .clickable { state.togglePlay() },
-                contentAlignment = Alignment.Center,
+        Column {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 9.dp, bottom = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (state.busy) CircularProgressIndicator(Modifier.size(28.dp))
-                else Text(if (state.isPlaying) "⏸" else "▶", fontSize = 30.sp, color = Color.Black)
-            }
-            TextButton(onClick = { state.next() }) {
-                Text("⏭", fontSize = 28.sp, color = Color.White)
-            }
-            TextButton(onClick = { state.repeatMode = (state.repeatMode + 1) % 3 }) {
-                Text(
-                    when (state.repeatMode) { 2 -> "🔂"; else -> "🔁" },
-                    fontSize = 18.sp,
-                    color = if (state.repeatMode > 0) Color.Yellow else Color.White.copy(alpha = 0.6f),
-                )
-            }
-        }
-        TextButton(onClick = { state.toggleFavorite(song) }) {
-            Text(if (state.isFavorite(song)) "♥ 已收藏" else "♡ 收藏", color = Color.White)
-        }
-    }
-}
-
-@Composable
-fun LyricsView(state: AppState, modifier: Modifier = Modifier) {
-    val lines = state.lyrics
-    if (state.lyricsLoading) {
-        Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = Color.White)
-        }
-        return
-    }
-    if (lines.isEmpty()) {
-        Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-            Text("暂无歌词", color = Color.White.copy(alpha = 0.7f))
-        }
-        return
-    }
-    val currentIdx = lines.indexOfLast { it.timeMs <= state.positionMs }.coerceAtLeast(0)
-    val listState = rememberLazyListState()
-    LaunchedEffect(currentIdx) {
-        if (currentIdx > 2) listState.animateScrollToItem(currentIdx - 2)
-    }
-    LazyColumn(modifier.fillMaxWidth(), state = listState) {
-        itemsIndexed(lines, key = { i, l -> "$i-${l.timeMs}" }) { index, line ->
-            val active = index == currentIdx
-            // pseudo word-level progress within the active line
-            val nextTime = lines.getOrNull(index + 1)?.timeMs ?: (line.timeMs + 4000)
-            val frac = if (active && nextTime > line.timeMs)
-                ((state.positionMs - line.timeMs).toFloat() / (nextTime - line.timeMs))
-                    .coerceIn(0f, 1f) else 0f
-            Box(Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 12.dp)) {
-                Text(
-                    line.text,
-                    fontSize = if (active) 20.sp else 16.sp,
-                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                    color = Color.White.copy(alpha = if (active) 0.35f else 0.45f),
-                )
-                if (active) {
-                    Text(
-                        line.text,
-                        fontSize = 20.sp, fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        modifier = Modifier.fillMaxWidth(frac.coerceAtLeast(0.01f)),
-                        maxLines = 2, overflow = TextOverflow.Clip,
+                Cover(song.img, 46.dp, 12.dp)
+                Spacer(Modifier.width(11.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(song.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = TextPrimary)
+                    Text(song.singer, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = CodaType.Caption, color = TextSecondary)
+                }
+                if (state.busy) {
+                    CircularProgressIndicator(
+                        Modifier.size(22.dp).padding(end = 2.dp),
+                        color = Color.White, strokeWidth = 2.dp,
                     )
                 }
+                GlassIconButton(
+                    if (state.isPlaying) IconKind.Pause else IconKind.Play,
+                    onClick = { state.togglePlay() },
+                    size = 44.dp, iconSize = 21.dp, filled = true,
+                )
+                Spacer(Modifier.width(8.dp))
+                GlassIconButton(
+                    IconKind.Next, onClick = { state.next() },
+                    size = 40.dp, iconSize = 19.dp,
+                )
             }
+            Box(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(3.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.16f))
+            ) {
+                Box(
+                    Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).height(3.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(Color(0xFF7DD3FC), Color(0xFFF0ABFC))
+                            )
+                        )
+                )
+            }
+            Spacer(Modifier.height(9.dp))
         }
     }
 }

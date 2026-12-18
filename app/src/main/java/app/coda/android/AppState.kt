@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.security.MessageDigest
 import kotlin.random.Random
 
@@ -57,6 +58,39 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
     var repeatMode by mutableIntStateOf(0) // 0 off, 1 all, 2 one
     var lyrics by mutableStateOf<List<LyricLine>>(emptyList())
     var lyricsLoading by mutableStateOf(false)
+
+    // explore / collections
+    var exploreLoading by mutableStateOf(false)
+    val recommended = mutableStateListOf<CollectionInfo>()
+    val newSongs = mutableStateListOf<Song>()
+    var exploreCategory by mutableStateOf("全部")
+    val categoryPlaylists = mutableStateListOf<CollectionInfo>()
+    var aggregate by mutableStateOf<ExploreApi.Aggregate?>(null)
+
+    // navigation stack of collection pages
+    val pageStack = mutableStateListOf<CollectionInfo>()
+    var pageSongs by mutableStateOf<List<Song>>(emptyList())
+    var pageLoading by mutableStateOf(false)
+    var showReport by mutableStateOf(false)
+    var showDownloads by mutableStateOf(false)
+
+    // comments
+    val comments = mutableStateListOf<SongComment>()
+    var commentsLoading by mutableStateOf(false)
+    var commentPage by mutableIntStateOf(1)
+
+    // local playlists / saved / downloads / stats
+    val localPlaylists = mutableStateListOf<LocalPlaylist>()
+        .apply { addAll(store.loadLocalPlaylists()) }
+    val savedCollections = mutableStateListOf<CollectionInfo>()
+        .apply { addAll(store.loadSavedCollections()) }
+    val downloads = mutableStateListOf<Song>().apply { addAll(store.loadDownloads()) }
+    val downloading = mutableStateListOf<String>()
+    val records = mutableStateListOf<PlayRecord>().apply { addAll(store.loadRecords()) }
+    var crossfadeSec by mutableIntStateOf(store.crossfadeSec)
+    private var crossfadeTriggeredFor: String? = null
+    private var lastPollPos = 0L
+    private var lastRecordSave = 0L
 
     private var player: ExoPlayer? = null
     private var resolveJob: Job? = null
@@ -107,11 +141,55 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
     }
 
     fun pollPosition() {
-        player?.let {
-            positionMs = it.currentPosition.coerceAtLeast(0)
-            durationMs = it.duration.let { d -> if (d > 0) d else 0L }
-            isPlaying = it.isPlayingSafe
+        player?.let { p ->
+            positionMs = p.currentPosition.coerceAtLeast(0)
+            durationMs = p.duration.let { d -> if (d > 0) d else 0L }
+            isPlaying = p.isPlayingSafe
+            // listening stats: credit real elapsed playback
+            if (p.isPlayingSafe && lastPollPos > 0) {
+                val delta = positionMs - lastPollPos
+                if (delta in 1..3000) {
+                    records.lastOrNull()?.let { rec ->
+                        if (rec.songKey == current?.key) {
+                            rec.listenedSec += delta / 1000
+                            val now = System.currentTimeMillis()
+                            if (now - lastRecordSave > 15000) {
+                                lastRecordSave = now
+                                store.saveRecords(records)
+                            }
+                        }
+                    }
+                }
+            }
+            lastPollPos = positionMs
+            // AutoMix-lite: crossfade into the next track
+            val remain = durationMs - positionMs
+            if (crossfadeSec > 0 && p.isPlayingSafe && durationMs > 0 &&
+                remain in 1..(crossfadeSec * 1000L) &&
+                crossfadeTriggeredFor != current?.key && queue.size > 1
+            ) {
+                crossfadeTriggeredFor = current?.key
+                scope.launch {
+                    val steps = 10
+                    for (i in steps downTo 1) {
+                        player?.volume = i.toFloat() / steps
+                        kotlinx.coroutines.delay((crossfadeSec * 1000L) / steps)
+                    }
+                    next()
+                    for (i in 1..steps) {
+                        player?.volume = i.toFloat() / steps
+                        kotlinx.coroutines.delay(120)
+                    }
+                    player?.volume = 1f
+                }
+            }
         }
+    }
+
+    fun setCrossfade(sec: Int) {
+        crossfadeSec = sec
+        store.crossfadeSec = sec
+        if (sec == 0) player?.volume = 1f
     }
 
     fun search(resetPage: Boolean = true) {
@@ -123,7 +201,17 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
                 val list = withContext(Dispatchers.IO) {
                     MusicApi.search(platform, keyword.trim(), searchPage)
                 }
-                if (resetPage) results.clear()
+                if (resetPage) {
+                    results.clear()
+                    aggregate = null
+                    scope.launch {
+                        aggregate = runCatching {
+                            withContext(Dispatchers.IO) {
+                                ExploreApi.aggregateSearch(keyword.trim())
+                            }
+                        }.getOrNull()
+                    }
+                }
                 results.addAll(list)
                 if (list.isEmpty()) toast("没搜到，换个关键词或平台")
             } catch (e: Exception) {
@@ -157,6 +245,13 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
         val song = queue[index]
         current = song
         lyrics = emptyList()
+        comments.clear(); commentPage = 1
+        lastPollPos = 0
+        player?.volume = 1f
+        records.add(PlayRecord(song.key, song.name, song.singer, song.img,
+            System.currentTimeMillis()))
+        while (records.size > 2000) records.removeAt(0)
+        store.saveRecords(records)
         addRecent(song)
         loadLyrics(song)
         resolveJob?.cancel()
@@ -179,7 +274,15 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
         }
     }
 
+    fun downloadFile(song: Song): File =
+        File(File(context.filesDir, "downloads").apply { mkdirs() },
+            song.key.replace(Regex("[^A-Za-z0-9._-]"), "_") + ".audio")
+
+    fun isDownloaded(song: Song): Boolean =
+        downloadFile(song).let { it.exists() && it.length() > 0 }
+
     private suspend fun resolveUrl(song: Song): String {
+        downloadFile(song).let { if (it.exists() && it.length() > 0) return it.absolutePath }
         var lxError: String? = null
         if (lxReady && lx.supports(song.source, "musicUrl")) {
             try {
@@ -268,11 +371,13 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
             try {
                 var raw: String? = null
                 if (lxReady) raw = runCatching { lx.lyric(song) }.getOrNull()
-                if (raw.isNullOrBlank()) {
-                    raw = withContext(Dispatchers.IO) { MusicApi.lyric(song) }
+                val bundle = withContext(Dispatchers.IO) {
+                    runCatching { ExploreApi.lyricBundle(song) }.getOrNull()
                 }
+                if (raw.isNullOrBlank()) raw = bundle?.raw
                 if (current?.key == song.key) {
-                    lyrics = if (raw.isNullOrBlank()) emptyList() else parseLrc(raw)
+                    lyrics = if (raw.isNullOrBlank()) emptyList()
+                    else mergeLyrics(parseLrc(raw), bundle?.translation, bundle?.romaji)
                 }
             } catch (e: Exception) {
                 if (current?.key == song.key) lyrics = emptyList()
@@ -356,5 +461,185 @@ class AppState(private val context: Context, val scope: CoroutineScope) {
 
     fun updateQuality(q: String) {
         quality = q; store.quality = q
+    }
+
+    // ---- explore ----
+
+    fun loadExplore() {
+        if (exploreLoading) return
+        exploreLoading = true
+        scope.launch {
+            try {
+                val (rec, fresh, cat) = withContext(Dispatchers.IO) {
+                    Triple(
+                        runCatching { ExploreApi.recommendedPlaylists() }.getOrDefault(emptyList()),
+                        runCatching { ExploreApi.newSongs() }.getOrDefault(emptyList()),
+                        runCatching { ExploreApi.categoryPlaylists(exploreCategory) }
+                            .getOrDefault(emptyList()),
+                    )
+                }
+                recommended.clear(); recommended.addAll(rec)
+                newSongs.clear(); newSongs.addAll(fresh)
+                categoryPlaylists.clear(); categoryPlaylists.addAll(cat)
+            } finally { exploreLoading = false }
+        }
+    }
+
+    fun loadCategory(cat: String) {
+        exploreCategory = cat
+        scope.launch {
+            val list = withContext(Dispatchers.IO) {
+                runCatching { ExploreApi.categoryPlaylists(cat) }.getOrDefault(emptyList())
+            }
+            if (exploreCategory == cat) {
+                categoryPlaylists.clear(); categoryPlaylists.addAll(list)
+            }
+        }
+    }
+
+    // ---- collection pages ----
+
+    fun openCollection(info: CollectionInfo) {
+        pageStack.add(info)
+        pageSongs = emptyList()
+        if (info.kind == "local") {
+            val local = localPlaylists.firstOrNull { it.id == info.id }
+            pageSongs = local?.songs?.toList() ?: emptyList()
+            return
+        }
+        pageLoading = true
+        scope.launch {
+            try {
+                val (detail, songs) = withContext(Dispatchers.IO) {
+                    ExploreApi.collectionDetail(info)
+                }
+                if (pageStack.lastOrNull()?.key == info.key) {
+                    pageStack[pageStack.lastIndex] = detail
+                    pageSongs = songs
+                }
+            } catch (e: Exception) {
+                toast("打开失败：${e.message}")
+            } finally { pageLoading = false }
+        }
+    }
+
+    fun openAlbumOf(song: Song) {
+        if (song.source == "wy" && song.albumId.isNotEmpty()) {
+            openCollection(CollectionInfo(
+                id = song.albumId, kind = "album", name = song.albumName,
+                cover = song.img, subtitle = song.singer,
+            ))
+        } else {
+            keyword = song.albumName.ifEmpty { song.name }
+            platform = song.source
+            tab = 1
+            search()
+        }
+    }
+
+    fun openArtistOf(song: Song) {
+        scope.launch {
+            val artist = withContext(Dispatchers.IO) {
+                runCatching { ExploreApi.aggregateSearch(song.singer).artists.firstOrNull() }
+                    .getOrNull()
+            }
+            if (artist != null) openCollection(artist)
+            else {
+                keyword = song.singer; platform = song.source; tab = 1; search()
+            }
+        }
+    }
+
+    fun closePage() {
+        if (pageStack.isNotEmpty()) pageStack.removeAt(pageStack.lastIndex)
+        pageSongs = emptyList()
+    }
+
+    fun toggleSaveCollection(info: CollectionInfo) {
+        val idx = savedCollections.indexOfFirst { it.key == info.key }
+        if (idx >= 0) { savedCollections.removeAt(idx); toast("已取消收藏歌单") }
+        else { savedCollections.add(0, info); toast("已收藏到资料库") }
+        store.saveSavedCollections(savedCollections)
+    }
+
+    fun isSavedCollection(info: CollectionInfo): Boolean =
+        savedCollections.any { it.key == info.key }
+
+    // ---- local playlists ----
+
+    fun createLocalPlaylist(name: String): LocalPlaylist {
+        val pl = LocalPlaylist(
+            id = System.currentTimeMillis().toString(),
+            name = name.ifBlank { "我的歌单 ${localPlaylists.size + 1}" },
+        )
+        localPlaylists.add(0, pl)
+        store.saveLocalPlaylists(localPlaylists)
+        return pl
+    }
+
+    fun addToLocalPlaylist(pl: LocalPlaylist, song: Song) {
+        if (pl.songs.none { it.key == song.key }) pl.songs.add(song)
+        store.saveLocalPlaylists(localPlaylists)
+        toast("已加入「${pl.name}」")
+    }
+
+    fun deleteLocalPlaylist(pl: LocalPlaylist) {
+        localPlaylists.removeAll { it.id == pl.id }
+        store.saveLocalPlaylists(localPlaylists)
+    }
+
+    // ---- comments ----
+
+    fun loadComments(reset: Boolean = true) {
+        val song = current ?: return
+        if (commentsLoading) return
+        if (reset) { commentPage = 1; comments.clear() }
+        commentsLoading = true
+        scope.launch {
+            try {
+                val list = withContext(Dispatchers.IO) {
+                    runCatching { ExploreApi.comments(song, commentPage) }
+                        .getOrDefault(emptyList())
+                }
+                comments.addAll(list)
+                if (list.isEmpty() && reset) {
+                    toast(if (song.source == "wy") "暂无评论" else "评论目前只支持网易云歌曲")
+                }
+            } finally { commentsLoading = false }
+        }
+    }
+
+    // ---- downloads ----
+
+    fun downloadSong(song: Song) {
+        if (isDownloaded(song)) { toast("已下载"); return }
+        if (song.key in downloading) return
+        downloading.add(song.key)
+        scope.launch {
+            try {
+                val url = resolveUrl(song)
+                withContext(Dispatchers.IO) {
+                    val bytes = Http.request(url, timeoutMs = 60000).bytes
+                    if (bytes.size < 1024) throw Exception("下载内容异常")
+                    downloadFile(song).writeBytes(bytes)
+                }
+                if (downloads.none { it.key == song.key }) downloads.add(0, song)
+                store.saveDownloads(downloads)
+                toast("已下载「${song.name}」")
+            } catch (e: Exception) {
+                toast("下载失败：${e.message}")
+            } finally { downloading.remove(song.key) }
+        }
+    }
+
+    fun deleteDownload(song: Song) {
+        downloadFile(song).delete()
+        downloads.removeAll { it.key == song.key }
+        store.saveDownloads(downloads)
+    }
+
+    fun downloadAll(songs: List<Song>) {
+        songs.take(50).forEach { downloadSong(it) }
+        toast("开始下载 ${minOf(songs.size, 50)} 首")
     }
 }

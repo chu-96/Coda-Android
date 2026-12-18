@@ -266,23 +266,65 @@ object MusicApi {
     }
 }
 
-data class LyricLine(val timeMs: Long, val text: String)
+data class LyricWord(val startMs: Long, val text: String)
 
+data class LyricLine(
+    val timeMs: Long,
+    val text: String,
+    val words: List<LyricWord> = emptyList(),
+    val translation: String = "",
+    val romaji: String = "",
+)
+
+/** Parses LRC, keeping <mm:ss.xx> word timings when present (enhanced LRC / TTML-style). */
 fun parseLrc(raw: String): List<LyricLine> {
     val out = mutableListOf<LyricLine>()
     val timeRe = Regex("""\[(\d+):(\d+(?:\.\d+)?)]""")
+    val wordRe = Regex("""<(\d+):(\d+(?:\.\d+)?)>([^<]*)""")
     for (line in raw.lines()) {
         val matches = timeRe.findAll(line).toList()
         if (matches.isEmpty()) continue
-        var text = line.replace(timeRe, "")
-        // strip word-level timing tags <mm:ss.xx>
-        text = text.replace(Regex("""<\d+:\d+(?:\.\d+)?>"""), "").trim()
+        val body = line.replace(timeRe, "")
+        val words = wordRe.findAll(body).map { m ->
+            LyricWord(
+                (m.groupValues[1].toLong() * 60_000 + m.groupValues[2].toDouble() * 1000).toLong(),
+                m.groupValues[3],
+            )
+        }.filter { it.text.isNotEmpty() }.toList()
+        val text = body.replace(Regex("""<\d+:\d+(?:\.\d+)?>"""), "").trim()
         if (text.isEmpty()) continue
         for (m in matches) {
-            val min = m.groupValues[1].toLong()
-            val sec = m.groupValues[2].toDouble()
-            out.add(LyricLine((min * 60_000 + sec * 1000).toLong(), text))
+            val t = (m.groupValues[1].toLong() * 60_000 +
+                m.groupValues[2].toDouble() * 1000).toLong()
+            out.add(LyricLine(t, text, if (matches.size == 1) words else emptyList()))
         }
     }
     return out.sortedBy { it.timeMs }
+}
+
+/** Merges translation / romaji LRC into the main lines by nearest timestamp. */
+fun mergeLyrics(
+    main: List<LyricLine>,
+    translationRaw: String?,
+    romajiRaw: String?,
+): List<LyricLine> {
+    if (main.isEmpty()) return main
+    val trans = translationRaw?.let { parseLrc(it) } ?: emptyList()
+    val roma = romajiRaw?.let { parseLrc(it) } ?: emptyList()
+    if (trans.isEmpty() && roma.isEmpty()) return main
+    fun nearest(list: List<LyricLine>, t: Long): String {
+        var best: LyricLine? = null
+        var bestDiff = Long.MAX_VALUE
+        for (l in list) {
+            val d = kotlin.math.abs(l.timeMs - t)
+            if (d < bestDiff) { bestDiff = d; best = l }
+        }
+        return if (best != null && bestDiff <= 800) best.text else ""
+    }
+    return main.map { line ->
+        line.copy(
+            translation = nearest(trans, line.timeMs),
+            romaji = nearest(roma, line.timeMs),
+        )
+    }
 }

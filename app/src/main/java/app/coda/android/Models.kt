@@ -138,6 +138,50 @@ class Store(context: Context) {
         prefs.edit().putString("scripts", arr.toString()).apply()
     }
 
+
+    var crossfadeSec: Int
+        get() = prefs.getInt("crossfade", 0)
+        set(v) = prefs.edit().putInt("crossfade", v).apply()
+
+    fun loadLocalPlaylists(): MutableList<LocalPlaylist> {
+        val arr = runCatching { JSONArray(prefs.getString("localPlaylists", "[]")) }
+            .getOrElse { JSONArray() }
+        val out = mutableListOf<LocalPlaylist>()
+        for (i in 0 until arr.length()) out.add(LocalPlaylist.fromJson(arr.getJSONObject(i)))
+        return out
+    }
+    fun saveLocalPlaylists(list: List<LocalPlaylist>) {
+        val arr = JSONArray(); list.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString("localPlaylists", arr.toString()).apply()
+    }
+
+    fun loadSavedCollections(): MutableList<CollectionInfo> {
+        val arr = runCatching { JSONArray(prefs.getString("savedCollections", "[]")) }
+            .getOrElse { JSONArray() }
+        val out = mutableListOf<CollectionInfo>()
+        for (i in 0 until arr.length()) out.add(CollectionInfo.fromJson(arr.getJSONObject(i)))
+        return out
+    }
+    fun saveSavedCollections(list: List<CollectionInfo>) {
+        val arr = JSONArray(); list.forEach { arr.put(it.toJson()) }
+        prefs.edit().putString("savedCollections", arr.toString()).apply()
+    }
+
+    fun loadRecords(): MutableList<PlayRecord> {
+        val arr = runCatching { JSONArray(prefs.getString("playRecords", "[]")) }
+            .getOrElse { JSONArray() }
+        val out = mutableListOf<PlayRecord>()
+        for (i in 0 until arr.length()) out.add(PlayRecord.fromJson(arr.getJSONObject(i)))
+        return out
+    }
+    fun saveRecords(list: List<PlayRecord>) {
+        val arr = JSONArray(); list.takeLast(2000).forEach { arr.put(it.toJson()) }
+        prefs.edit().putString("playRecords", arr.toString()).apply()
+    }
+
+    fun loadDownloads(): MutableList<Song> = loadSongs("downloads")
+    fun saveDownloads(list: List<Song>) = saveSongs("downloads", list)
+
     fun writeScript(fileName: String, text: String) {
         File(scriptDir, fileName).writeText(text)
     }
@@ -159,4 +203,87 @@ fun parseScriptHeader(script: String): Map<String, String> {
         out[m.groupValues[1]] = m.groupValues[2].trim()
     }
     return out
+}
+
+// ---------- collections / explore ----------
+
+data class CollectionInfo(
+    val id: String,            // platform id (wy playlist/album/artist id, or local id)
+    val kind: String,          // playlist / album / artist / local
+    val name: String,
+    val cover: String = "",
+    val subtitle: String = "",
+    val description: String = "",
+    val trackCount: Int = 0,
+    val playCount: Long = 0,
+    val source: String = "wy",
+) {
+    val key: String get() = "$kind:$source:$id"
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id); put("kind", kind); put("name", name); put("cover", cover)
+        put("subtitle", subtitle); put("description", description)
+        put("trackCount", trackCount); put("playCount", playCount); put("source", source)
+    }
+    companion object {
+        fun fromJson(o: JSONObject) = CollectionInfo(
+            id = o.optString("id"), kind = o.optString("kind", "playlist"),
+            name = o.optString("name"), cover = o.optString("cover"),
+            subtitle = o.optString("subtitle"), description = o.optString("description"),
+            trackCount = o.optInt("trackCount"), playCount = o.optLong("playCount"),
+            source = o.optString("source", "wy"),
+        )
+    }
+}
+
+data class SongComment(
+    val user: String,
+    val avatar: String,
+    val content: String,
+    val likedCount: Long,
+    val timeText: String,
+)
+
+data class LocalPlaylist(
+    val id: String,
+    var name: String,
+    val songs: MutableList<Song> = mutableListOf(),
+    val createdAt: Long = System.currentTimeMillis(),
+) {
+    val cover: String get() = songs.firstOrNull { it.img.isNotEmpty() }?.img ?: ""
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id); put("name", name); put("createdAt", createdAt)
+        val arr = JSONArray(); songs.forEach { arr.put(it.toJson()) }
+        put("songs", arr)
+    }
+    companion object {
+        fun fromJson(o: JSONObject): LocalPlaylist {
+            val songs = mutableListOf<Song>()
+            val arr = o.optJSONArray("songs") ?: JSONArray()
+            for (i in 0 until arr.length()) songs.add(Song.fromJson(arr.getJSONObject(i)))
+            return LocalPlaylist(
+                o.optString("id"), o.optString("name"), songs,
+                o.optLong("createdAt", System.currentTimeMillis()),
+            )
+        }
+    }
+}
+
+data class PlayRecord(
+    val songKey: String,
+    val name: String,
+    val singer: String,
+    val img: String,
+    val startedAt: Long,
+    var listenedSec: Long = 0,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("k", songKey); put("n", name); put("s", singer); put("i", img)
+        put("t", startedAt); put("sec", listenedSec)
+    }
+    companion object {
+        fun fromJson(o: JSONObject) = PlayRecord(
+            o.optString("k"), o.optString("n"), o.optString("s"),
+            o.optString("i"), o.optLong("t"), o.optLong("sec"),
+        )
+    }
 }
